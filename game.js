@@ -81,12 +81,20 @@ let fireTimer = 0;
 let invulnerabilityTimer = 0;
 let lastFrameTime = 0;
 let playerMovementBlocked = false;
+let playerInSpotlight = false;
+let spotlightExposure = 0;
+let spotlightDamageApplied = false;
+let spotlightClearMessageTimer = 0;
 
 const mapWallThickness = 8;
 const playerCollisionRadius = 12;
 const hazardCollisionClearance = 8;
 const hazardWarningClearance = 28;
 const conveyorReactionTime = 0.18;
+const spotlightRotationSpeed = 0.52;
+const spotlightHalfAngle = Math.PI / 7;
+const spotlightExposureDuration = 1.05;
+const spotlightClearMessageDuration = 1.4;
 const movementKeys = new Set([
   "ArrowUp",
   "ArrowDown",
@@ -252,6 +260,7 @@ backButton.addEventListener("click", () => {
   pressedKeys.clear();
   collisionWarning.textContent = "";
   collisionWarning.hidden = true;
+  collisionWarning.dataset.state = "";
   activeScreen.hidden = true;
   menuScreen.hidden = false;
   footerMessage.textContent = "Hold the line. Survive the surge.";
@@ -547,8 +556,13 @@ function resetRun() {
   hazardSequence = 0;
   pressedKeys.clear();
   playerMovementBlocked = false;
+  playerInSpotlight = false;
+  spotlightExposure = 0;
+  spotlightDamageApplied = false;
+  spotlightClearMessageTimer = 0;
   collisionWarning.textContent = "";
   collisionWarning.hidden = true;
+  collisionWarning.dataset.state = "";
   retryButton.hidden = true;
   livesValue.textContent = `${lives} / 3`;
   scoreValue.textContent = String(score).padStart(5, "0");
@@ -584,6 +598,7 @@ function takeDamage(message) {
     gameOver = true;
     pressedKeys.clear();
     collisionWarning.hidden = true;
+    collisionWarning.dataset.state = "";
     setRunFeedback(`Circuit breached — final score ${score}.`, "damage");
     retryButton.hidden = false;
     footerStatus.textContent = "CIRCUIT BREACHED";
@@ -682,6 +697,70 @@ function getPlayerSpawnPoint(layout) {
   };
 }
 
+function getSpotlight(layout, time) {
+  return {
+    x: (layout.room.left + layout.room.right) / 2,
+    y: layout.room.top + mapWallThickness + 6,
+    angle: Math.PI / 2
+      + Math.sin(time * spotlightRotationSpeed - Math.PI / 2) * (Math.PI / 2 - spotlightHalfAngle),
+    range: Math.hypot(
+      layout.room.right - layout.room.left,
+      layout.room.bottom - layout.room.top,
+    ),
+  };
+}
+
+function isInsideSpotlight(position, spotlight) {
+  const deltaX = position.x - spotlight.x;
+  const deltaY = position.y - spotlight.y;
+  const distance = Math.hypot(deltaX, deltaY);
+  if (distance <= playerCollisionRadius) {
+    return true;
+  }
+  if (distance > spotlight.range + playerCollisionRadius) {
+    return false;
+  }
+
+  const angle = Math.atan2(deltaY, deltaX);
+  const anglePadding = Math.asin(Math.min(1, playerCollisionRadius / distance));
+  const angleDifference = Math.atan2(
+    Math.sin(angle - spotlight.angle),
+    Math.cos(angle - spotlight.angle),
+  );
+  return Math.abs(angleDifference) <= spotlightHalfAngle + anglePadding;
+}
+
+function updateSpotlightExposure(layout, deltaTime) {
+  const exposed = isInsideSpotlight(player, getSpotlight(layout, elapsedTime));
+  if (exposed) {
+    spotlightClearMessageTimer = 0;
+    if (!playerInSpotlight) {
+      collisionWarning.dataset.state = "spotlight";
+    }
+    playerInSpotlight = true;
+    spotlightExposure += deltaTime;
+    if (
+      spotlightExposure >= spotlightExposureDuration &&
+      !spotlightDamageApplied &&
+      invulnerabilityTimer === 0
+    ) {
+      spotlightDamageApplied = true;
+      takeDamage("Surveillance spotlight tracked you.");
+    }
+    return;
+  }
+
+  if (playerInSpotlight) {
+    spotlightClearMessageTimer = spotlightClearMessageDuration;
+    collisionWarning.dataset.state = "spotlight-clear";
+  } else if (spotlightClearMessageTimer > 0) {
+    spotlightClearMessageTimer = Math.max(0, spotlightClearMessageTimer - deltaTime);
+  }
+  playerInSpotlight = false;
+  spotlightExposure = 0;
+  spotlightDamageApplied = false;
+}
+
 function updateCollisionWarnings(conveyorSpeed) {
   const orderedHazards = [...hazards].sort((first, second) => first.distance - second.distance);
   let compressedTraffic = false;
@@ -720,7 +799,7 @@ function updateCollisionWarnings(conveyorSpeed) {
     }) < playerCollisionRadius + hazardWarningClearance
   ));
   const blockedSurge = hazards.find((hazard) => hazard.blockedBy);
-  const message = approachingSurge
+  const collisionMessage = approachingSurge
     ? `COLLISION WARNING — ${approachingSurge.id} SURGE APPROACHING.`
     : blockedSurge
       ? `COLLISION WARNING — ${blockedSurge.id} HELD AT ${blockedSurge.blockedBy}.`
@@ -731,9 +810,28 @@ function updateCollisionWarnings(conveyorSpeed) {
           : playerMovementBlocked
             ? "CLEARANCE WARNING — MOVEMENT BLOCKED BY A WALL OR ELECTRICAL STRUCTURE."
             : "";
+  const messages = [];
+  if (collisionMessage) {
+    messages.push(collisionMessage);
+  }
+  if (playerInSpotlight) {
+    messages.push("SPOTLIGHT ACQUIRED — BREAK THE BEAM.");
+  } else if (spotlightClearMessageTimer > 0) {
+    messages.push("SPOTLIGHT PASSED — YOU ARE CLEAR.");
+  }
+  const message = messages.join("  ");
 
   if (collisionWarning.textContent !== message) {
     collisionWarning.textContent = message;
+  }
+  if (collisionMessage) {
+    collisionWarning.dataset.state = "";
+  } else if (playerInSpotlight) {
+    collisionWarning.dataset.state = "spotlight";
+  } else if (spotlightClearMessageTimer > 0) {
+    collisionWarning.dataset.state = "spotlight-clear";
+  } else {
+    collisionWarning.dataset.state = "";
   }
   collisionWarning.hidden = !message;
 }
@@ -773,6 +871,11 @@ function updateRun(deltaTime, layout) {
   }
   const beltMotion = conveyor.getMotionAt(player);
   movePlayerWithinMap(beltMotion.x * deltaTime, beltMotion.y * deltaTime, layout);
+
+  updateSpotlightExposure(layout, deltaTime);
+  if (!runActive) {
+    return;
+  }
 
   for (const zone of components.filter((component) => component instanceof HazardZone)) {
     if (zone.contains(player, elapsedTime, components)) {
@@ -928,6 +1031,107 @@ function updateRun(deltaTime, layout) {
   }
 
   updateCollisionWarnings(conveyor.speed);
+}
+
+function addSpotlightConePath(spotlight, halfAngle) {
+  context.moveTo(spotlight.x, spotlight.y);
+  context.arc(
+    spotlight.x,
+    spotlight.y,
+    spotlight.range,
+    spotlight.angle - halfAngle,
+    spotlight.angle + halfAngle,
+  );
+  context.closePath();
+}
+
+function shadeOutsideSpotlight(layout, spotlight, halfAngle, opacity, blur) {
+  const { room } = layout;
+  context.save();
+  context.beginPath();
+  context.rect(room.left, room.top, room.right - room.left, room.bottom - room.top);
+  context.clip();
+  context.beginPath();
+  context.rect(room.left, room.top, room.right - room.left, room.bottom - room.top);
+  addSpotlightConePath(spotlight, halfAngle);
+  context.fillStyle = `rgba(3, 8, 13, ${opacity})`;
+  context.filter = `blur(${blur}px)`;
+  context.fill("evenodd");
+  context.restore();
+}
+
+function drawSpotlight(layout, time) {
+  const { room } = layout;
+  const spotlight = getSpotlight(layout, time);
+  const roomWidth = room.right - room.left;
+  const roomHeight = room.bottom - room.top;
+
+  context.save();
+  context.beginPath();
+  context.rect(room.left, room.top, roomWidth, roomHeight);
+  context.clip();
+  context.beginPath();
+  addSpotlightConePath(spotlight, spotlightHalfAngle);
+  context.clip();
+  const glow = context.createRadialGradient(
+    spotlight.x,
+    spotlight.y,
+    2,
+    spotlight.x,
+    spotlight.y,
+    spotlight.range,
+  );
+  glow.addColorStop(0, "rgba(172, 235, 255, 0.3)");
+  glow.addColorStop(0.45, "rgba(112, 201, 241, 0.17)");
+  glow.addColorStop(1, "rgba(84, 164, 212, 0.025)");
+  context.globalCompositeOperation = "screen";
+  context.fillStyle = glow;
+  context.fillRect(room.left, room.top, roomWidth, roomHeight);
+  context.restore();
+
+  shadeOutsideSpotlight(layout, spotlight, spotlightHalfAngle + 0.09, 0.78, 7);
+  shadeOutsideSpotlight(layout, spotlight, spotlightHalfAngle - 0.06, 0.28, 4);
+
+  context.save();
+  context.beginPath();
+  context.rect(room.left, room.top, roomWidth, roomHeight);
+  context.clip();
+  const edgeStart = spotlight.angle - spotlightHalfAngle;
+  const edgeEnd = spotlight.angle + spotlightHalfAngle;
+  context.strokeStyle = "rgba(140, 224, 255, 0.5)";
+  context.shadowColor = "#80dfff";
+  context.shadowBlur = 12;
+  context.lineWidth = 1.5;
+  context.beginPath();
+  context.moveTo(spotlight.x, spotlight.y);
+  context.lineTo(
+    spotlight.x + Math.cos(edgeStart) * spotlight.range,
+    spotlight.y + Math.sin(edgeStart) * spotlight.range,
+  );
+  context.moveTo(spotlight.x, spotlight.y);
+  context.lineTo(
+    spotlight.x + Math.cos(edgeEnd) * spotlight.range,
+    spotlight.y + Math.sin(edgeEnd) * spotlight.range,
+  );
+  context.stroke();
+
+  context.translate(spotlight.x, spotlight.y);
+  context.rotate(spotlight.angle);
+  context.shadowBlur = 0;
+  context.fillStyle = "#26383d";
+  context.strokeStyle = "#a0bac0";
+  context.lineWidth = 1;
+  context.beginPath();
+  context.arc(0, 0, 8, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+  context.fillStyle = "#d7f7ff";
+  context.shadowColor = "#8de7ff";
+  context.shadowBlur = 14;
+  context.beginPath();
+  context.ellipse(3, 0, 4, 3, 0, 0, Math.PI * 2);
+  context.fill();
+  context.restore();
 }
 
 function drawHazard(hazard, time) {
@@ -1788,6 +1992,7 @@ function render(timestamp) {
 
   if (runActive || gameOver) {
     drawRun(time);
+    drawSpotlight(layout, elapsedTime);
   }
 
   requestAnimationFrame(render);

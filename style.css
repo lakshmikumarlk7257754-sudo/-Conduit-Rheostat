@@ -419,6 +419,20 @@ kbd {
   pointer-events: none;
 }
 
+.collision-warning[data-state="spotlight"] {
+  border-color: rgb(255 179 91 / 82%);
+  color: #ffe0a8;
+  background: rgb(42 30 16 / 95%);
+  box-shadow: 0 0 16px rgb(255 173 76 / 30%);
+}
+
+.collision-warning[data-state="spotlight-clear"] {
+  border-color: rgb(100 227 177 / 76%);
+  color: #b8f5d9;
+  background: rgb(13 38 31 / 95%);
+  box-shadow: 0 0 14px rgb(74 224 162 / 24%);
+}
+
 .run-actions {
   display: flex;
   grid-column: 2;
