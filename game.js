@@ -60,6 +60,7 @@ let pixelRatio = 1;
 let player = { x: 0, y: 0 };
 let components = [];
 let componentLayoutKey = "";
+let draggingRheostatId = null;
 let projectiles = [];
 let hazards = [];
 let pressedKeys = new Set();
@@ -86,6 +87,8 @@ const movementKeys = new Set([
   "KeyD",
   "Space",
 ]);
+const resistanceLevelCount = 5;
+const resistanceLevelColors = ["#6de0aa", "#a8df72", "#ebd36b", "#f0a15f", "#ff716d"];
 
 function getMapLayout() {
   const room = { left: 18, right: width - 18, bottom: height - 18 };
@@ -98,11 +101,11 @@ function getMapLayout() {
   const routeLeft = room.left + sidePlatformWidth + 18;
   const routeRight = room.right - sidePlatformWidth - 18;
   const routeHeight = room.bottom - room.top;
-  const conveyorWidth = Math.min(42, routeHeight * 0.22);
+  const conveyorWidth = Math.min(42, Math.max(28, routeHeight * 0.16));
   const rows = [
-    room.top + routeHeight * 0.22,
+    room.top + routeHeight * 0.1,
     room.top + routeHeight * 0.5,
-    room.top + routeHeight * 0.78,
+    room.top + routeHeight * 0.9,
   ];
   const points = [
     { x: routeLeft, y: rows[0] },
@@ -215,6 +218,82 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
+function getCanvasPoint(event) {
+  const bounds = canvas.getBoundingClientRect();
+  return {
+    x: (event.clientX - bounds.left) * (width / bounds.width),
+    y: (event.clientY - bounds.top) * (height / bounds.height),
+  };
+}
+
+function getRheostatAt(point) {
+  return components
+    .filter((component) => component instanceof RheostatAssembly)
+    .find((component) => Math.hypot(point.x - (component.x + 15), point.y - (component.y + 2)) <= 14);
+}
+
+function updateRheostatStatus(rheostat) {
+  const linkedZone = components.find((component) => (
+    component instanceof HazardZone && component.rheostatId === rheostat.id
+  ));
+  runStatus.textContent = linkedZone?.isCalibrated(components)
+    ? `${rheostat.id} calibrated — ${linkedZone.id} is safe.`
+    : `${rheostat.id}: ${rheostat.coilResistance} Ω, level ${rheostat.resistance}/${resistanceLevelCount}. Tune to ${rheostat.requiredResistance}/${resistanceLevelCount} to stabilize ${linkedZone?.id}.`;
+}
+
+function setRheostatFromPointer(rheostat, point) {
+  const angle = Math.atan2(point.y - (rheostat.y + 2), point.x - (rheostat.x + 15));
+  const startAngle = -Math.PI * 0.75;
+  const sweepAngle = Math.PI * 1.5;
+  const relativeAngle = (angle - startAngle + Math.PI * 2) % (Math.PI * 2);
+  const controlPosition = Math.max(0, Math.min(1, relativeAngle / sweepAngle));
+  if (rheostat.setControlPosition(controlPosition)) {
+    updateRheostatStatus(rheostat);
+  }
+}
+
+canvas.addEventListener("pointerdown", (event) => {
+  if (!runActive) {
+    return;
+  }
+
+  const rheostat = getRheostatAt(getCanvasPoint(event));
+  if (!rheostat) {
+    return;
+  }
+
+  event.preventDefault();
+  draggingRheostatId = rheostat.id;
+  canvas.setPointerCapture(event.pointerId);
+  setRheostatFromPointer(rheostat, getCanvasPoint(event));
+});
+
+canvas.addEventListener("pointermove", (event) => {
+  const point = getCanvasPoint(event);
+  if (draggingRheostatId) {
+    const rheostat = components.find((component) => component.id === draggingRheostatId);
+    if (rheostat instanceof RheostatAssembly) {
+      setRheostatFromPointer(rheostat, point);
+    }
+    return;
+  }
+
+  canvas.dataset.rheostatHover = String(Boolean(getRheostatAt(point)));
+});
+
+function stopRheostatDrag() {
+  draggingRheostatId = null;
+}
+
+canvas.addEventListener("pointerup", stopRheostatDrag);
+canvas.addEventListener("pointercancel", stopRheostatDrag);
+canvas.addEventListener("lostpointercapture", stopRheostatDrag);
+canvas.addEventListener("pointerleave", () => {
+  if (!draggingRheostatId) {
+    canvas.dataset.rheostatHover = "false";
+  }
+});
+
 window.addEventListener("keyup", (event) => {
   pressedKeys.delete(event.code);
 });
@@ -302,12 +381,7 @@ function tuneNearestRheostat() {
   }
 
   nearest.adjust();
-  const linkedZone = components.find((component) => (
-    component instanceof HazardZone && component.rheostatId === nearest.id
-  ));
-  runStatus.textContent = linkedZone?.isCalibrated(components)
-    ? `${nearest.id} calibrated — ${linkedZone.id} is safe.`
-    : `${nearest.id} set to ${nearest.resistance}/5 — tune to ${linkedZone?.requiredResistance}/5 to stabilize ${linkedZone?.id}.`;
+  updateRheostatStatus(nearest);
 }
 
 function updateRun(deltaTime, layout) {
@@ -804,75 +878,109 @@ class RheostatAssembly {
     this.y = y;
     this.requiredResistance = requiredResistance;
     this.resistance = 1;
+    this.coilResistance = 10;
+    this.controlPosition = 0;
+    this.fieldStrength = 1;
+    this.fieldCondition = "SURGE";
     this.interactionRadius = 58;
   }
 
   adjust() {
-    this.resistance = (this.resistance % 5) + 1;
+    this.setResistance((this.resistance % resistanceLevelCount) + 1);
+  }
+
+  setResistance(level) {
+    const nextLevel = Math.max(1, Math.min(resistanceLevelCount, Math.round(level)));
+    const changed = nextLevel !== this.resistance;
+    this.resistance = nextLevel;
+    this.coilResistance = nextLevel * 10;
+    this.controlPosition = (nextLevel - 1) / (resistanceLevelCount - 1);
+    return changed;
+  }
+
+  setControlPosition(position) {
+    const clampedPosition = Math.max(0, Math.min(1, position));
+    const level = Math.round(clampedPosition * (resistanceLevelCount - 1)) + 1;
+    return this.setResistance(level);
+  }
+
+  updateField(strength, condition) {
+    this.fieldStrength = strength;
+    this.fieldCondition = condition;
   }
 
   draw(time, nearby) {
-    const calibrated = this.resistance === this.requiredResistance;
-    const left = this.x - 26;
-    const top = this.y - 17;
-    const caseColor = calibrated ? "#386657" : "#6f5735";
+    const left = this.x - 36;
+    const top = this.y - 21;
+    const conditionColors = {
+      IDLE: "#b6a16e",
+      OVERLOAD: "#ff625c",
+      STABLE: "#79e8bb",
+      SURGE: "#ffad62",
+    };
+    const fieldColor = conditionColors[this.fieldCondition];
     context.fillStyle = "rgba(0, 0, 0, 0.45)";
-    context.fillRect(left + 2, top + 3, 52, 35);
+    context.fillRect(left + 2, top + 3, 72, 42);
     context.fillStyle = "#394548";
-    context.fillRect(left, top, 52, 35);
+    context.fillRect(left, top, 72, 42);
     context.strokeStyle = nearby ? "#83f2ce" : "#899794";
     context.lineWidth = 1;
-    context.strokeRect(left + 0.5, top + 0.5, 51, 34);
-    context.fillStyle = caseColor;
-    context.fillRect(left + 2, top + 2, 48, 4);
-    context.fillStyle = calibrated ? "#79e9bf" : "#e1b366";
-    context.font = "6px monospace";
+    context.strokeRect(left + 0.5, top + 0.5, 71, 41);
+    context.fillStyle = this.fieldCondition === "STABLE" ? "#386657" : "#6f5735";
+    context.fillRect(left + 2, top + 2, 68, 5);
+    context.fillStyle = fieldColor;
+    context.font = "7px monospace";
     context.textAlign = "left";
-    context.fillText(this.id, left + 4, top + 12);
+    context.fillText(this.id, left + 5, top + 14);
 
     for (let turn = 0; turn < 3; turn += 1) {
-      context.strokeStyle = turn === 2 ? "#f2d08a" : "#c58442";
+      context.strokeStyle = this.fieldCondition === "STABLE"
+        ? (turn === 2 ? "#caffeb" : "#58cb9a")
+        : (turn === 2 ? "#f2d08a" : "#c58442");
       context.lineWidth = 1.5;
       context.beginPath();
-      context.ellipse(this.x - 14, this.y + 3, 2 + turn * 1.2, 6, 0, 0, Math.PI * 2);
+      context.ellipse(this.x - 17, this.y + 3, 2.5 + turn * 1.5, 8, 0, 0, Math.PI * 2);
       context.stroke();
     }
-    context.strokeStyle = "#f0c777";
+    context.strokeStyle = fieldColor;
     context.lineWidth = 1;
     context.beginPath();
-    context.arc(this.x - 14, this.y + 3, 2, 0, Math.PI * 2);
+    context.arc(this.x - 17, this.y + 3, 2.5, 0, Math.PI * 2);
     context.stroke();
     context.fillStyle = "#161f22";
     context.beginPath();
-    context.arc(this.x + 11, this.y + 2, 8, 0, Math.PI * 2);
+    context.arc(this.x + 15, this.y + 2, 10, 0, Math.PI * 2);
     context.fill();
 
-    const angle = (this.resistance / 5) * Math.PI * 1.5 - Math.PI * 0.75;
+    const angle = -Math.PI * 0.75 + this.controlPosition * Math.PI * 1.5;
     context.beginPath();
-    context.arc(this.x + 11, this.y + 2, 8, Math.PI * 0.75, Math.PI * 2.25);
+    context.arc(this.x + 15, this.y + 2, 10, Math.PI * 0.75, Math.PI * 2.25);
     context.strokeStyle = "#9babad";
     context.lineWidth = 1;
     context.stroke();
     context.beginPath();
-    context.moveTo(this.x + 11, this.y + 2);
-    context.lineTo(this.x + 11 + Math.cos(angle) * 6, this.y + 2 + Math.sin(angle) * 6);
+    context.moveTo(this.x + 15, this.y + 2);
+    context.lineTo(this.x + 15 + Math.cos(angle) * 8, this.y + 2 + Math.sin(angle) * 8);
     context.strokeStyle = "#ffe0a3";
     context.lineWidth = 2;
     context.stroke();
 
-    for (let step = 1; step <= 5; step += 1) {
-      context.fillStyle = step <= this.resistance ? "#f2bd70" : "#596466";
-      context.fillRect(left + 4 + (step - 1) * 5, top + 28, 3, 3);
+    for (let step = 1; step <= resistanceLevelCount; step += 1) {
+      context.fillStyle = step <= this.resistance ? resistanceLevelColors[step - 1] : "#596466";
+      context.fillRect(left + 5 + (step - 1) * 6, top + 29, 4, 4);
     }
 
-    context.fillStyle = calibrated ? "#91f0ca" : "#d6b47a";
-    context.font = "5px monospace";
+    context.fillStyle = "#ecf4e9";
+    context.font = "7px monospace";
     context.textAlign = "center";
-    context.fillText(calibrated ? "SET" : `${this.resistance}/5`, this.x + 11, top + 16);
+    context.fillText(`R${this.resistance} ${this.coilResistance}Ω`, this.x + 17, top + 32);
+    context.fillStyle = fieldColor;
+    context.font = "5px monospace";
+    context.fillText(`FIELD ${this.fieldCondition} ${Math.round(this.fieldStrength * 100)}%`, this.x, top + 39);
     if (nearby) {
       context.fillStyle = `rgba(119, 248, 207, ${0.7 + Math.sin(time * 6) * 0.2})`;
       context.font = "6px monospace";
-      context.fillText("E / TUNE", this.x, top - 5);
+      context.fillText("E / DRAG", this.x, top - 7);
     }
     context.textAlign = "left";
   }
@@ -887,6 +995,8 @@ class HazardZone {
     this.height = height;
     this.rheostatId = rheostatId;
     this.requiredResistance = requiredResistance;
+    this.fieldStrength = 0.25;
+    this.fieldCondition = "IDLE";
   }
 
   isCalibrated(components) {
@@ -896,6 +1006,23 @@ class HazardZone {
 
   isActive(time, components) {
     return !this.isCalibrated(components) && time % 4.8 < 3.4;
+  }
+
+  update(time, components) {
+    const calibrated = this.isCalibrated(components);
+    const active = this.isActive(time, components);
+    const rheostat = components.find((component) => component.id === this.rheostatId);
+    if (rheostat instanceof RheostatAssembly) {
+      const deviation = Math.abs(rheostat.resistance - this.requiredResistance) / (resistanceLevelCount - 1);
+      this.fieldCondition = calibrated
+        ? "STABLE"
+        : active ? (deviation >= 0.5 ? "OVERLOAD" : "SURGE") : "IDLE";
+      this.fieldStrength = calibrated ? 0 : active ? 0.55 + deviation * 0.45 : deviation * 0.25;
+      rheostat.updateField(this.fieldStrength, this.fieldCondition);
+    } else {
+      this.fieldCondition = active ? "OVERLOAD" : "IDLE";
+      this.fieldStrength = active ? 1 : 0.25;
+    }
   }
 
   contains(target, time, components) {
@@ -930,13 +1057,21 @@ class HazardZone {
     }
     context.restore();
 
-    context.strokeStyle = calibrated ? "#76e9b2" : active ? "#ffc46a" : "#91734e";
+    context.strokeStyle = calibrated
+      ? "#76e9b2"
+      : active ? (this.fieldCondition === "OVERLOAD" ? "#ff625c" : "#ffc46a") : "#91734e";
     context.lineWidth = active ? 1.5 : 1;
     context.strokeRect(left + 0.5, top + 0.5, this.width - 1, this.height - 1);
-    context.fillStyle = calibrated ? "#c1ffe1" : active ? "#fff0ce" : "#c1a16c";
+    context.fillStyle = calibrated
+      ? "#c1ffe1"
+      : active ? (this.fieldCondition === "OVERLOAD" ? "#ffe0db" : "#fff0ce") : "#c1a16c";
     context.font = "6px monospace";
     context.textAlign = "center";
-    context.fillText(`${this.id} ${calibrated ? "SAFE" : active ? "LIVE" : "IDLE"}`, this.x, this.y + 2);
+    context.fillText(
+      `${this.id} ${calibrated ? "SAFE" : active ? this.fieldCondition : "IDLE"}`,
+      this.x,
+      this.y + 2,
+    );
     context.textAlign = "left";
   }
 }
@@ -962,8 +1097,14 @@ function ensureComponents(layout) {
   const panelY = (layout.rows[0] + layout.rows[1]) / 2 - panelHeight / 2;
   const rheostatOne = new RheostatAssembly("R-01", layout.routeLeft + span * 0.27, firstGapY, 3);
   const rheostatTwo = new RheostatAssembly("R-02", layout.routeLeft + span * 0.73, secondGapY, 4);
-  rheostatOne.resistance = resistances.get(rheostatOne.id) || rheostatOne.resistance;
-  rheostatTwo.resistance = resistances.get(rheostatTwo.id) || rheostatTwo.resistance;
+  const resistanceOne = resistances.get(rheostatOne.id);
+  const resistanceTwo = resistances.get(rheostatTwo.id);
+  if (resistanceOne !== undefined) {
+    rheostatOne.setResistance(resistanceOne);
+  }
+  if (resistanceTwo !== undefined) {
+    rheostatTwo.setResistance(resistanceTwo);
+  }
 
   components = [
     new ConveyorBelt(layout),
@@ -1017,6 +1158,14 @@ function drawComponents(time) {
   });
 }
 
+function updateComponentFields(time) {
+  components.forEach((component) => {
+    if (component instanceof HazardZone) {
+      component.update(time, components);
+    }
+  });
+}
+
 function render(timestamp) {
   const time = timestamp / 1000;
   const deltaTime = lastFrameTime === 0 ? 0 : Math.min((timestamp - lastFrameTime) / 1000, 0.05);
@@ -1024,6 +1173,7 @@ function render(timestamp) {
   const layout = getMapLayout();
   ensureComponents(layout);
   updateRun(deltaTime, layout);
+  updateComponentFields(runActive || gameOver ? elapsedTime : time);
   context.clearRect(0, 0, width, height);
 
   drawMapFloor(layout, time);
