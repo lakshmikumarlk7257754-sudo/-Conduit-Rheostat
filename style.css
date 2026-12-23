@@ -389,6 +389,18 @@ kbd {
   letter-spacing: 0.03em;
 }
 
+.run-status[data-state="correct"] {
+  color: #82efbd;
+}
+
+.run-status[data-state="incorrect"] {
+  color: #ffbf72;
+}
+
+.run-status[data-state="damage"] {
+  color: #ff8876;
+}
+
 .run-actions {
   display: flex;
   grid-column: 2;

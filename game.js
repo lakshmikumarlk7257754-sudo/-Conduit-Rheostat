@@ -236,18 +236,33 @@ function updateRheostatStatus(rheostat) {
   const linkedZone = components.find((component) => (
     component instanceof HazardZone && component.rheostatId === rheostat.id
   ));
-  runStatus.textContent = linkedZone?.isCalibrated(components)
-    ? `${rheostat.id} calibrated — ${linkedZone.id} is safe.`
-    : `${rheostat.id}: ${rheostat.coilResistance} Ω, level ${rheostat.resistance}/${resistanceLevelCount}. Tune to ${rheostat.requiredResistance}/${resistanceLevelCount} to stabilize ${linkedZone?.id}.`;
+  linkedZone?.update(elapsedTime, components);
+  if (rheostat.isAligned()) {
+    setRunFeedback(
+      `${rheostat.id} aligned: ${rheostat.coilResistance} Ω. ${linkedZone?.id} field stabilized.`,
+      "correct",
+    );
+    return;
+  }
+
+  setRunFeedback(
+    `${rheostat.id} misaligned: ${rheostat.coilResistance} Ω. Target ${rheostat.requiredResistance * 10} Ω (${rheostat.requiredResistance}/${resistanceLevelCount}); ${linkedZone?.id} field ${linkedZone?.fieldCondition.toLowerCase()}.`,
+    "incorrect",
+  );
 }
 
-function setRheostatFromPointer(rheostat, point) {
+function setRunFeedback(message, state = "neutral") {
+  runStatus.textContent = message;
+  runStatus.dataset.state = state;
+}
+
+function setRheostatFromPointer(rheostat, point, announce = false) {
   const angle = Math.atan2(point.y - (rheostat.y + 2), point.x - (rheostat.x + 15));
   const startAngle = -Math.PI * 0.75;
   const sweepAngle = Math.PI * 1.5;
   const relativeAngle = (angle - startAngle + Math.PI * 2) % (Math.PI * 2);
   const controlPosition = Math.max(0, Math.min(1, relativeAngle / sweepAngle));
-  if (rheostat.setControlPosition(controlPosition)) {
+  if (rheostat.setControlPosition(controlPosition) || announce) {
     updateRheostatStatus(rheostat);
   }
 }
@@ -265,7 +280,7 @@ canvas.addEventListener("pointerdown", (event) => {
   event.preventDefault();
   draggingRheostatId = rheostat.id;
   canvas.setPointerCapture(event.pointerId);
-  setRheostatFromPointer(rheostat, getCanvasPoint(event));
+  setRheostatFromPointer(rheostat, getCanvasPoint(event), true);
 });
 
 canvas.addEventListener("pointermove", (event) => {
@@ -323,7 +338,7 @@ function resetRun() {
   retryButton.hidden = true;
   livesValue.textContent = `${lives} / 3`;
   scoreValue.textContent = String(score).padStart(5, "0");
-  runStatus.textContent = "Protect the reactor. Stay sharp.";
+  setRunFeedback("Protect the reactor. Stay sharp.");
   footerStatus.textContent = "RUN ACTIVE";
   components = [];
   componentLayoutKey = "";
@@ -353,13 +368,13 @@ function takeDamage(message) {
     runActive = false;
     gameOver = true;
     pressedKeys.clear();
-    runStatus.textContent = `Circuit breached — final score ${score}.`;
+    setRunFeedback(`Circuit breached — final score ${score}.`, "damage");
     retryButton.hidden = false;
     footerStatus.textContent = "CIRCUIT BREACHED";
     return;
   }
 
-  runStatus.textContent = `${message} ${lives} ${lives === 1 ? "life" : "lives"} remaining.`;
+  setRunFeedback(`${message} ${lives} ${lives === 1 ? "life" : "lives"} remaining.`, "damage");
 }
 
 function tuneNearestRheostat() {
@@ -376,7 +391,7 @@ function tuneNearestRheostat() {
   });
 
   if (!nearest || nearestDistance > nearest.interactionRadius) {
-    runStatus.textContent = "Move closer to a rheostat to adjust resistance.";
+    setRunFeedback("Move closer to a rheostat to adjust resistance.");
     return;
   }
 
@@ -877,12 +892,16 @@ class RheostatAssembly {
     this.x = x;
     this.y = y;
     this.requiredResistance = requiredResistance;
+    this.requiredControlPosition = (requiredResistance - 1) / (resistanceLevelCount - 1);
     this.resistance = 1;
     this.coilResistance = 10;
     this.controlPosition = 0;
+    this.alignmentError = Math.abs(this.controlPosition - this.requiredControlPosition);
+    this.alignmentStatus = "MISALIGNED";
     this.fieldStrength = 1;
     this.fieldCondition = "SURGE";
     this.interactionRadius = 58;
+    this.updateAlignment();
   }
 
   adjust() {
@@ -895,6 +914,7 @@ class RheostatAssembly {
     this.resistance = nextLevel;
     this.coilResistance = nextLevel * 10;
     this.controlPosition = (nextLevel - 1) / (resistanceLevelCount - 1);
+    this.updateAlignment();
     return changed;
   }
 
@@ -907,6 +927,16 @@ class RheostatAssembly {
   updateField(strength, condition) {
     this.fieldStrength = strength;
     this.fieldCondition = condition;
+  }
+
+  updateAlignment() {
+    this.alignmentError = Math.abs(this.controlPosition - this.requiredControlPosition);
+    this.alignmentStatus = this.isAligned() ? "ALIGNED" : "MISALIGNED";
+  }
+
+  isAligned() {
+    return this.resistance === this.requiredResistance &&
+      Math.abs(this.controlPosition - this.requiredControlPosition) < 0.001;
   }
 
   draw(time, nearby) {
@@ -932,9 +962,11 @@ class RheostatAssembly {
     context.font = "7px monospace";
     context.textAlign = "left";
     context.fillText(this.id, left + 5, top + 14);
+    context.textAlign = "right";
+    context.fillText(`TGT ${this.requiredResistance}`, left + 67, top + 14);
 
     for (let turn = 0; turn < 3; turn += 1) {
-      context.strokeStyle = this.fieldCondition === "STABLE"
+      context.strokeStyle = this.isAligned()
         ? (turn === 2 ? "#caffeb" : "#58cb9a")
         : (turn === 2 ? "#f2d08a" : "#c58442");
       context.lineWidth = 1.5;
@@ -942,7 +974,7 @@ class RheostatAssembly {
       context.ellipse(this.x - 17, this.y + 3, 2.5 + turn * 1.5, 8, 0, 0, Math.PI * 2);
       context.stroke();
     }
-    context.strokeStyle = fieldColor;
+    context.strokeStyle = this.isAligned() ? "#79e8bb" : "#c58442";
     context.lineWidth = 1;
     context.beginPath();
     context.arc(this.x - 17, this.y + 3, 2.5, 0, Math.PI * 2);
@@ -952,7 +984,10 @@ class RheostatAssembly {
     context.arc(this.x + 15, this.y + 2, 10, 0, Math.PI * 2);
     context.fill();
 
-    const angle = -Math.PI * 0.75 + this.controlPosition * Math.PI * 1.5;
+    const dialStartAngle = -Math.PI * 0.75;
+    const dialSweepAngle = Math.PI * 1.5;
+    const angle = dialStartAngle + this.controlPosition * dialSweepAngle;
+    const targetAngle = dialStartAngle + this.requiredControlPosition * dialSweepAngle;
     context.beginPath();
     context.arc(this.x + 15, this.y + 2, 10, Math.PI * 0.75, Math.PI * 2.25);
     context.strokeStyle = "#9babad";
@@ -961,9 +996,19 @@ class RheostatAssembly {
     context.beginPath();
     context.moveTo(this.x + 15, this.y + 2);
     context.lineTo(this.x + 15 + Math.cos(angle) * 8, this.y + 2 + Math.sin(angle) * 8);
-    context.strokeStyle = "#ffe0a3";
+    context.strokeStyle = this.isAligned() ? "#79e8bb" : "#ffe0a3";
     context.lineWidth = 2;
     context.stroke();
+    context.fillStyle = "#fff4bc";
+    context.beginPath();
+    context.arc(
+      this.x + 15 + Math.cos(targetAngle) * 9,
+      this.y + 2 + Math.sin(targetAngle) * 9,
+      1.5,
+      0,
+      Math.PI * 2,
+    );
+    context.fill();
 
     for (let step = 1; step <= resistanceLevelCount; step += 1) {
       context.fillStyle = step <= this.resistance ? resistanceLevelColors[step - 1] : "#596466";
@@ -1001,7 +1046,7 @@ class HazardZone {
 
   isCalibrated(components) {
     const rheostat = components.find((component) => component.id === this.rheostatId);
-    return rheostat instanceof RheostatAssembly && rheostat.resistance === this.requiredResistance;
+    return rheostat instanceof RheostatAssembly && rheostat.isAligned();
   }
 
   isActive(time, components) {
@@ -1013,7 +1058,7 @@ class HazardZone {
     const active = this.isActive(time, components);
     const rheostat = components.find((component) => component.id === this.rheostatId);
     if (rheostat instanceof RheostatAssembly) {
-      const deviation = Math.abs(rheostat.resistance - this.requiredResistance) / (resistanceLevelCount - 1);
+      const deviation = rheostat.alignmentError;
       this.fieldCondition = calibrated
         ? "STABLE"
         : active ? (deviation >= 0.5 ? "OVERLOAD" : "SURGE") : "IDLE";
