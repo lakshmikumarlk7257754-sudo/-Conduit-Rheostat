@@ -17,6 +17,7 @@ const retryButton = document.querySelector("#retry-button");
 const gameTitle = document.querySelector("#game-title");
 const livesValue = document.querySelector("#lives-value");
 const scoreValue = document.querySelector("#score-value");
+const beltSpeedValue = document.querySelector("#belt-speed-value");
 const runStatus = document.querySelector("#run-status");
 const footerMessage = document.querySelector("#footer-message");
 const footerStatus = document.querySelector("#footer-status");
@@ -46,6 +47,7 @@ if (
   !gameTitle ||
   !livesValue ||
   !scoreValue ||
+  !beltSpeedValue ||
   !runStatus ||
   !footerMessage ||
   !footerStatus ||
@@ -268,16 +270,26 @@ function updateRheostatStatus(rheostat) {
     component instanceof HazardZone && component.rheostatId === rheostat.id
   ));
   linkedZone?.update(elapsedTime, components);
+  const conveyor = components.find((component) => component instanceof ConveyorBelt);
+  if (!(conveyor instanceof ConveyorBelt)) {
+    throw new Error("Unable to update conveyor speed without a conveyor belt.");
+  }
+  conveyor.updateResistance(components);
+  const speedDifference = conveyor.targetSpeed - conveyor.speed;
+  const beltResponse = Math.abs(speedDifference) < 0.5
+    ? `holding at ${Math.round(conveyor.speed)}`
+    : `${speedDifference > 0 ? "speeding up to" : "slowing down to"} ${Math.round(conveyor.targetSpeed)}`;
+  const speedFeedback = `Conveyor ${beltResponse} px/s.`;
   if (rheostat.isAligned()) {
     setRunFeedback(
-      `${rheostat.id} aligned: ${rheostat.coilResistance} Ω. ${linkedZone?.id} field stabilized.`,
+      `${rheostat.id} aligned: ${rheostat.coilResistance} Ω. ${linkedZone?.id} field stabilized. ${speedFeedback}`,
       "correct",
     );
     return;
   }
 
   setRunFeedback(
-    `${rheostat.id} misaligned: ${rheostat.coilResistance} Ω. Target ${rheostat.requiredResistance * 10} Ω (${rheostat.requiredResistance}/${resistanceLevelCount}); ${linkedZone?.id} field ${linkedZone?.fieldCondition.toLowerCase()}.`,
+    `${rheostat.id} misaligned: ${rheostat.coilResistance} Ω. Target ${rheostat.requiredResistance * 10} Ω (${rheostat.requiredResistance}/${resistanceLevelCount}); ${linkedZone?.id} field ${linkedZone?.fieldCondition.toLowerCase()}. ${speedFeedback}`,
     "incorrect",
   );
 }
@@ -291,7 +303,12 @@ function setRheostatFromPointer(rheostat, point, announce = false) {
   const angle = Math.atan2(point.y - (rheostat.y + 2), point.x - (rheostat.x + 15));
   const startAngle = -Math.PI * 0.75;
   const sweepAngle = Math.PI * 1.5;
-  const relativeAngle = (angle - startAngle + Math.PI * 2) % (Math.PI * 2);
+  const fullTurn = Math.PI * 2;
+  const angleTolerance = 0.0001;
+  const wrappedAngle = (angle - startAngle + fullTurn) % fullTurn;
+  const relativeAngle = wrappedAngle > fullTurn - angleTolerance
+    ? 0
+    : wrappedAngle;
   const controlPosition = Math.max(0, Math.min(1, relativeAngle / sweepAngle));
   if (rheostat.setControlPosition(controlPosition) || announce) {
     updateRheostatStatus(rheostat);
@@ -724,7 +741,7 @@ function drawPanel(x, y, panelWidth, panelHeight, time, label) {
   }
 }
 
-function drawMapFloor(layout, time) {
+function drawMapFloor(layout, time, conveyorSpeed) {
   const { room, bounds } = layout;
   const background = context.createLinearGradient(room.left, room.top, room.right, room.bottom);
   background.addColorStop(0, "#293539");
@@ -774,9 +791,10 @@ function drawMapFloor(layout, time) {
   context.font = "6px monospace";
   context.textAlign = "center";
   context.fillText(
-    `RELAY TRENCH / CONVEYOR ${Math.round(layout.conveyorSpeed)} PX/S`,
+    `BELT ${Math.round(conveyorSpeed)} PX/S | R+ SLOWER / R- FASTER`,
     width / 2,
     (layout.rows[0] + layout.rows[1]) / 2,
+    width - 40,
   );
   context.textAlign = "left";
 }
@@ -860,12 +878,32 @@ function drawRelayJunction(x, y, radius, time) {
 class ConveyorBelt {
   constructor(layout) {
     this.layout = layout;
-    this.speed = layout.conveyorSpeed;
+    this.baseSpeed = layout.conveyorSpeed;
+    this.minimumSpeed = this.baseSpeed * 0.5;
+    this.maximumSpeed = this.baseSpeed * 1.5;
+    this.speed = this.baseSpeed;
+    this.targetSpeed = this.baseSpeed;
+    this.responseRate = 90;
     this.rollerSpacing = layout.rollerSpacing;
     this.offset = 0;
   }
 
+  updateResistance(components) {
+    const rheostats = components.filter((component) => component instanceof RheostatAssembly);
+    if (rheostats.length === 0) {
+      throw new Error("Unable to calculate conveyor speed without rheostat assemblies.");
+    }
+
+    const averageResistance = rheostats.reduce((total, rheostat) => total + rheostat.resistance, 0) / rheostats.length;
+    const resistanceRange = resistanceLevelCount - 1;
+    const resistanceRatio = (averageResistance - 1) / resistanceRange;
+    this.targetSpeed = this.maximumSpeed - resistanceRatio * (this.maximumSpeed - this.minimumSpeed);
+  }
+
   update(deltaTime) {
+    const speedDifference = this.targetSpeed - this.speed;
+    const maximumChange = this.responseRate * deltaTime;
+    this.speed += Math.sign(speedDifference) * Math.min(Math.abs(speedDifference), maximumChange);
     this.offset = (this.offset + this.speed * deltaTime) % this.rollerSpacing;
   }
 
@@ -1243,6 +1281,12 @@ function ensureComponents(layout) {
       rheostatTwo.requiredResistance,
     ),
   ];
+  const conveyor = components.find((component) => component instanceof ConveyorBelt);
+  if (!(conveyor instanceof ConveyorBelt)) {
+    throw new Error("Unable to initialize substation conveyor.");
+  }
+  conveyor.updateResistance(components);
+  conveyor.speed = conveyor.targetSpeed;
   componentLayoutKey = key;
 }
 
@@ -1275,6 +1319,10 @@ function updateConveyors(deltaTime) {
   components.forEach((component) => {
     if (component instanceof ConveyorBelt) {
       component.update(deltaTime);
+      const speedLabel = `${Math.round(component.speed)} px/s`;
+      if (beltSpeedValue.textContent !== speedLabel) {
+        beltSpeedValue.textContent = speedLabel;
+      }
     }
   });
 }
@@ -1290,7 +1338,11 @@ function render(timestamp) {
   updateComponentFields(runActive || gameOver ? elapsedTime : time);
   context.clearRect(0, 0, width, height);
 
-  drawMapFloor(layout, time);
+  const conveyor = components.find((component) => component instanceof ConveyorBelt);
+  if (!(conveyor instanceof ConveyorBelt)) {
+    throw new Error("Unable to render substation without a conveyor belt.");
+  }
+  drawMapFloor(layout, time, conveyor.speed);
   drawComponents(runActive || gameOver ? elapsedTime : time);
 
   if (runActive || gameOver) {
