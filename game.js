@@ -19,6 +19,7 @@ const livesValue = document.querySelector("#lives-value");
 const scoreValue = document.querySelector("#score-value");
 const beltSpeedValue = document.querySelector("#belt-speed-value");
 const runStatus = document.querySelector("#run-status");
+const collisionWarning = document.querySelector("#collision-warning");
 const footerMessage = document.querySelector("#footer-message");
 const footerStatus = document.querySelector("#footer-status");
 const levelCards = document.querySelectorAll("[data-level]");
@@ -49,6 +50,7 @@ if (
   !scoreValue ||
   !beltSpeedValue ||
   !runStatus ||
+  !collisionWarning ||
   !footerMessage ||
   !footerStatus ||
   levelCards.length === 0
@@ -65,6 +67,7 @@ let componentLayoutKey = "";
 let draggingRheostatId = null;
 let projectiles = [];
 let hazards = [];
+let hazardSequence = 0;
 let pressedKeys = new Set();
 let runActive = false;
 let gameOver = false;
@@ -77,9 +80,13 @@ let spawnTimer = 0;
 let fireTimer = 0;
 let invulnerabilityTimer = 0;
 let lastFrameTime = 0;
+let playerMovementBlocked = false;
 
 const mapWallThickness = 8;
-const playerCollisionRadius = 10;
+const playerCollisionRadius = 12;
+const hazardCollisionClearance = 8;
+const hazardWarningClearance = 28;
+const conveyorReactionTime = 0.18;
 const movementKeys = new Set([
   "ArrowUp",
   "ArrowDown",
@@ -102,23 +109,42 @@ function getMapLayout() {
   room.top = Math.min(height - 120, Math.max(height * 0.16, panelBottom + 18));
 
   const sidePlatformWidth = Math.min(48, Math.max(30, width * 0.065));
-  const routeLeft = room.left + sidePlatformWidth + 18;
-  const routeRight = room.right - sidePlatformWidth - 18;
+  const routeLeft = room.left + sidePlatformWidth + 20;
+  const routeRight = room.right - sidePlatformWidth - 20;
   const routeHeight = room.bottom - room.top;
-  const conveyorWidth = Math.min(42, Math.max(28, routeHeight * 0.16));
-  const rows = [
-    room.top + routeHeight * 0.1,
-    room.top + routeHeight * 0.5,
-    room.top + routeHeight * 0.9,
-  ];
-  const points = [
-    { x: routeLeft, y: rows[0] },
-    { x: routeRight, y: rows[0] },
-    { x: routeRight, y: rows[1] },
-    { x: routeLeft, y: rows[1] },
-    { x: routeLeft, y: rows[2] },
-    { x: routeRight, y: rows[2] },
-  ];
+  const compactRoute = routeHeight < 180;
+  const conveyorWidth = Math.min(42, Math.max(compactRoute ? 20 : 28, routeHeight * 0.16));
+  const routeInset = mapWallThickness + conveyorWidth / 2 + 2;
+  const rows = compactRoute
+    ? [room.top + routeInset, room.bottom - routeInset]
+    : [
+      room.top + routeHeight * 0.1,
+      room.top + routeHeight * 0.5,
+      room.top + routeHeight * 0.9,
+    ];
+  const points = compactRoute
+    ? [
+      { x: routeLeft, y: rows[0] },
+      { x: routeRight, y: rows[0] },
+      { x: routeRight, y: rows[1] },
+      { x: routeLeft, y: rows[1] },
+    ]
+    : [
+      { x: routeLeft, y: rows[0] },
+      { x: routeRight, y: rows[0] },
+      { x: routeRight, y: rows[1] },
+      { x: routeLeft, y: rows[1] },
+      { x: routeLeft, y: rows[2] },
+      { x: routeRight, y: rows[2] },
+    ];
+  const maximumHazardRadius = compactRoute ? 12 : Infinity;
+  const rheostatScale = compactRoute
+    ? Math.min(
+      1,
+      ((rows[1] - rows[0]) / 2 - playerCollisionRadius - 2) / 21,
+      ((routeRight - routeLeft) * 0.27 - maximumHazardRadius - 2) / 36,
+    )
+    : 1;
   const pathLength = points.slice(1).reduce((length, point, index) => (
     length + Math.hypot(point.x - points[index].x, point.y - points[index].y)
   ), 0);
@@ -134,6 +160,9 @@ function getMapLayout() {
     routeLeft,
     routeRight,
     sidePlatformWidth,
+    compactRoute,
+    rheostatScale,
+    maximumHazardRadius,
     bounds: {
       left: room.left + mapWallThickness + playerCollisionRadius,
       right: room.right - mapWallThickness - playerCollisionRadius,
@@ -221,6 +250,8 @@ startButton.addEventListener("click", () => {
 backButton.addEventListener("click", () => {
   runActive = false;
   pressedKeys.clear();
+  collisionWarning.textContent = "";
+  collisionWarning.hidden = true;
   activeScreen.hidden = true;
   menuScreen.hidden = false;
   footerMessage.textContent = "Hold the line. Survive the surge.";
@@ -264,7 +295,10 @@ function getCanvasPoint(event) {
 function getRheostatAt(point) {
   return components
     .filter((component) => component instanceof RheostatAssembly)
-    .find((component) => Math.hypot(point.x - (component.x + 15), point.y - (component.y + 2)) <= 14);
+    .find((component) => Math.hypot(
+      point.x - (component.x + 15 * component.scale),
+      point.y - (component.y + 2 * component.scale),
+    ) <= 14 * component.scale);
 }
 
 function getPanelAt(point) {
@@ -282,6 +316,103 @@ function distanceToPanel(x, y, panel) {
   const nearestX = Math.max(panel.x, Math.min(panel.x + panel.width, x));
   const nearestY = Math.max(panel.y, Math.min(panel.y + panel.height, y));
   return Math.hypot(x - nearestX, y - nearestY);
+}
+
+function getStaticCollisionBounds(component) {
+  if (component instanceof ElectricalPanel) {
+    return {
+      left: component.x,
+      top: component.y,
+      right: component.x + component.width,
+      bottom: component.y + component.height,
+    };
+  }
+
+  if (component instanceof RheostatAssembly) {
+    return {
+      left: component.x - 36 * component.scale,
+      top: component.y - 21 * component.scale,
+      right: component.x + 36 * component.scale,
+      bottom: component.y + 21 * component.scale,
+    };
+  }
+
+  return null;
+}
+
+function distanceToBounds(x, y, bounds) {
+  const nearestX = Math.max(bounds.left, Math.min(bounds.right, x));
+  const nearestY = Math.max(bounds.top, Math.min(bounds.bottom, y));
+  return Math.hypot(x - nearestX, y - nearestY);
+}
+
+function getStaticObstacleAt(x, y, radius) {
+  return components.find((component) => {
+    const bounds = getStaticCollisionBounds(component);
+    return bounds && distanceToBounds(x, y, bounds) < radius;
+  });
+}
+
+function getStaticObstacleAlongSegment(start, end, padding = 0) {
+  return components.find((component) => {
+    const bounds = getStaticCollisionBounds(component);
+    return bounds && segmentIntersectsBounds(start, end, bounds, padding);
+  });
+}
+
+function circlesOverlapDuringMotion(startA, endA, radiusA, startB, endB, radiusB) {
+  const relativeX = startA.x - startB.x;
+  const relativeY = startA.y - startB.y;
+  const motionX = (endA.x - startA.x) - (endB.x - startB.x);
+  const motionY = (endA.y - startA.y) - (endB.y - startB.y);
+  const motionLengthSquared = motionX ** 2 + motionY ** 2;
+  const closestTime = motionLengthSquared === 0
+    ? 0
+    : Math.max(0, Math.min(1, -(relativeX * motionX + relativeY * motionY) / motionLengthSquared));
+  const closestX = relativeX + motionX * closestTime;
+  const closestY = relativeY + motionY * closestTime;
+  return closestX ** 2 + closestY ** 2 <= (radiusA + radiusB) ** 2;
+}
+
+function segmentIntersectsBounds(start, end, bounds, padding = 0) {
+  const expanded = {
+    left: bounds.left - padding,
+    top: bounds.top - padding,
+    right: bounds.right + padding,
+    bottom: bounds.bottom + padding,
+  };
+  const deltaX = end.x - start.x;
+  const deltaY = end.y - start.y;
+  let entryTime = 0;
+  let exitTime = 1;
+
+  for (const [origin, delta, minimum, maximum] of [
+    [start.x, deltaX, expanded.left, expanded.right],
+    [start.y, deltaY, expanded.top, expanded.bottom],
+  ]) {
+    if (delta === 0) {
+      if (origin < minimum || origin > maximum) {
+        return false;
+      }
+      continue;
+    }
+
+    const firstTime = (minimum - origin) / delta;
+    const secondTime = (maximum - origin) / delta;
+    entryTime = Math.max(entryTime, Math.min(firstTime, secondTime));
+    exitTime = Math.min(exitTime, Math.max(firstTime, secondTime));
+    if (entryTime > exitTime) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+function getHazardSeparation(first, second, conveyorSpeed) {
+  const speedClearance = conveyorSpeed * conveyorReactionTime;
+  // Route spacing must account for surges meeting across a right-angle bend.
+  return (first.radius + second.radius + hazardCollisionClearance + speedClearance) * Math.SQRT2;
 }
 
 function updateRheostatStatus(rheostat, controlPointLabel = "") {
@@ -320,7 +451,10 @@ function setRunFeedback(message, state = "neutral") {
 }
 
 function setRheostatFromPointer(rheostat, point, announce = false) {
-  const angle = Math.atan2(point.y - (rheostat.y + 2), point.x - (rheostat.x + 15));
+  const angle = Math.atan2(
+    point.y - (rheostat.y + 2 * rheostat.scale),
+    point.x - (rheostat.x + 15 * rheostat.scale),
+  );
   const startAngle = -Math.PI * 0.75;
   const sweepAngle = Math.PI * 1.5;
   const fullTurn = Math.PI * 2;
@@ -410,7 +544,11 @@ function resetRun() {
   invulnerabilityTimer = 0;
   projectiles = [];
   hazards = [];
+  hazardSequence = 0;
   pressedKeys.clear();
+  playerMovementBlocked = false;
+  collisionWarning.textContent = "";
+  collisionWarning.hidden = true;
   retryButton.hidden = true;
   livesValue.textContent = `${lives} / 3`;
   scoreValue.textContent = String(score).padStart(5, "0");
@@ -445,6 +583,7 @@ function takeDamage(message) {
     runActive = false;
     gameOver = true;
     pressedKeys.clear();
+    collisionWarning.hidden = true;
     setRunFeedback(`Circuit breached — final score ${score}.`, "damage");
     retryButton.hidden = false;
     footerStatus.textContent = "CIRCUIT BREACHED";
@@ -507,32 +646,96 @@ function isPlayerPositionWalkable(x, y, layout) {
   }
 
   return !components.some((component) => {
-    if (!(component instanceof ElectricalPanel)) {
-      return false;
-    }
-
-    return distanceToPanel(x, y, component) < playerCollisionRadius;
+    const obstacleBounds = getStaticCollisionBounds(component);
+    return obstacleBounds && distanceToBounds(x, y, obstacleBounds) < playerCollisionRadius;
   });
 }
 
 function movePlayerWithinMap(deltaX, deltaY, layout) {
   const { bounds } = layout;
-  const nextX = Math.max(bounds.left, Math.min(bounds.right, player.x + deltaX));
+  const requestedX = player.x + deltaX;
+  const nextX = Math.max(bounds.left, Math.min(bounds.right, requestedX));
   if (isPlayerPositionWalkable(nextX, player.y, layout)) {
     player.x = nextX;
+  } else if (deltaX !== 0) {
+    playerMovementBlocked = true;
   }
 
-  const nextY = Math.max(bounds.top, Math.min(bounds.bottom, player.y + deltaY));
+  const requestedY = player.y + deltaY;
+  const nextY = Math.max(bounds.top, Math.min(bounds.bottom, requestedY));
   if (isPlayerPositionWalkable(player.x, nextY, layout)) {
     player.y = nextY;
+  } else if (deltaY !== 0) {
+    playerMovementBlocked = true;
   }
+
+  playerMovementBlocked = playerMovementBlocked || nextX !== requestedX || nextY !== requestedY;
 }
 
 function getPlayerSpawnPoint(layout) {
   return {
     x: (layout.routeLeft + layout.routeRight) / 2,
-    y: Math.max(layout.bounds.top, Math.min(layout.bounds.bottom, layout.rows[2] + 16)),
+    y: Math.max(
+      layout.bounds.top,
+      Math.min(layout.bounds.bottom, layout.rows[layout.rows.length - 1] + 16),
+    ),
   };
+}
+
+function updateCollisionWarnings(conveyorSpeed) {
+  const orderedHazards = [...hazards].sort((first, second) => first.distance - second.distance);
+  let compressedTraffic = false;
+  for (let index = 0; index < orderedHazards.length - 1; index += 1) {
+    const following = orderedHazards[index];
+    const leading = orderedHazards[index + 1];
+    const gap = leading.distance - following.distance;
+    if (gap < getHazardSeparation(following, leading, conveyorSpeed) + hazardWarningClearance) {
+      following.collisionRisk = true;
+      leading.collisionRisk = true;
+      compressedTraffic = true;
+    }
+  }
+
+  let approachingSurge = null;
+  let nearestSurgeDistance = Infinity;
+  hazards.forEach((hazard) => {
+    const distance = Math.hypot(player.x - hazard.x, player.y - hazard.y);
+    if (distance < hazard.radius + playerCollisionRadius + hazardWarningClearance) {
+      hazard.collisionRisk = true;
+      if (distance < nearestSurgeDistance) {
+        approachingSurge = hazard;
+        nearestSurgeDistance = distance;
+      }
+    }
+  });
+
+  const activeField = components.find((component) => (
+    component instanceof HazardZone &&
+    component.isActive(elapsedTime, components) &&
+    distanceToBounds(player.x, player.y, {
+      left: component.x - component.width / 2,
+      top: component.y - component.height / 2,
+      right: component.x + component.width / 2,
+      bottom: component.y + component.height / 2,
+    }) < playerCollisionRadius + hazardWarningClearance
+  ));
+  const blockedSurge = hazards.find((hazard) => hazard.blockedBy);
+  const message = approachingSurge
+    ? `COLLISION WARNING — ${approachingSurge.id} SURGE APPROACHING.`
+    : blockedSurge
+      ? `COLLISION WARNING — ${blockedSurge.id} HELD AT ${blockedSurge.blockedBy}.`
+      : compressedTraffic
+        ? "COLLISION WARNING — CONVEYOR SURGE SPACING IS TIGHT."
+        : activeField
+          ? `FIELD WARNING — ${activeField.id} IS ENERGIZED.`
+          : playerMovementBlocked
+            ? "CLEARANCE WARNING — MOVEMENT BLOCKED BY A WALL OR ELECTRICAL STRUCTURE."
+            : "";
+
+  if (collisionWarning.textContent !== message) {
+    collisionWarning.textContent = message;
+  }
+  collisionWarning.hidden = !message;
 }
 
 function updateRun(deltaTime, layout) {
@@ -540,6 +743,12 @@ function updateRun(deltaTime, layout) {
     return;
   }
 
+  const conveyor = components.find((component) => component instanceof ConveyorBelt);
+  if (!(conveyor instanceof ConveyorBelt)) {
+    throw new Error("Unable to update hazards without a conveyor belt.");
+  }
+  const previousPlayerPosition = { x: player.x, y: player.y };
+  playerMovementBlocked = false;
   elapsedTime += deltaTime;
   score = Math.floor(elapsedTime) * 10 + kills * 25;
   scoreValue.textContent = String(score).padStart(5, "0");
@@ -562,11 +771,8 @@ function updateRun(deltaTime, layout) {
       layout,
     );
   }
-  const conveyor = components.find((component) => component instanceof ConveyorBelt);
-  if (conveyor instanceof ConveyorBelt) {
-    const beltMotion = conveyor.getMotionAt(player);
-    movePlayerWithinMap(beltMotion.x * deltaTime, beltMotion.y * deltaTime, layout);
-  }
+  const beltMotion = conveyor.getMotionAt(player);
+  movePlayerWithinMap(beltMotion.x * deltaTime, beltMotion.y * deltaTime, layout);
 
   for (const zone of components.filter((component) => component instanceof HazardZone)) {
     if (zone.contains(player, elapsedTime, components)) {
@@ -583,6 +789,8 @@ function updateRun(deltaTime, layout) {
     projectiles.push({
       x: player.x + player.facingX * 13,
       y: player.y + player.facingY * 13,
+      previousX: player.x + player.facingX * 13,
+      previousY: player.y + player.facingY * 13,
       directionX: player.facingX,
       directionY: player.facingY,
       radius: 3,
@@ -592,35 +800,88 @@ function updateRun(deltaTime, layout) {
   }
 
   projectiles = projectiles.filter((projectile) => {
+    projectile.previousX = projectile.x;
+    projectile.previousY = projectile.y;
     projectile.x += projectile.directionX * projectile.speed * deltaTime;
     projectile.y += projectile.directionY * projectile.speed * deltaTime;
-    return (
-      projectile.x + projectile.radius > layout.room.left &&
-      projectile.x - projectile.radius < layout.room.right &&
-      projectile.y + projectile.radius > layout.room.top &&
-      projectile.y - projectile.radius < layout.room.bottom
+    const blocked = getStaticObstacleAlongSegment(
+      { x: projectile.previousX, y: projectile.previousY },
+      { x: projectile.x, y: projectile.y },
+      projectile.radius,
+    );
+    return !blocked && (
+      projectile.x - projectile.radius > layout.room.left + mapWallThickness &&
+      projectile.x + projectile.radius < layout.room.right - mapWallThickness &&
+      projectile.y - projectile.radius > layout.room.top + mapWallThickness &&
+      projectile.y + projectile.radius < layout.room.bottom - mapWallThickness
     );
   });
 
   spawnTimer -= deltaTime;
   if (spawnTimer <= 0) {
     const difficultyRamp = Math.min(0.35, elapsedTime * 0.003);
-    const radius = 8 + Math.random() * 4 + (selectedLevel === "2" ? 2 : 0);
-    const position = getRoutePosition(0, layout);
-    hazards.push({
-      x: position.x,
-      y: position.y,
-      distance: 0,
-      radius,
-      speed: currentLevel.hazardSpeed + Math.min(50, elapsedTime * 1.5),
-      phase: Math.random() * Math.PI * 2,
-    });
-    spawnTimer = currentLevel.spawnInterval * (1 - difficultyRamp);
+    const radius = Math.min(
+      8 + Math.random() * 4 + (selectedLevel === "2" ? 2 : 0),
+      layout.maximumHazardRadius,
+    );
+    const nextHazard = { radius };
+    const spawnClear = hazards.every((hazard) => (
+      hazard.distance >= getHazardSeparation(nextHazard, hazard, conveyor.speed)
+    ));
+    if (spawnClear) {
+      const position = getRoutePosition(0, layout);
+      const baseSpeed = currentLevel.hazardSpeed + Math.min(50, elapsedTime * 1.5);
+      hazards.push({
+        id: `SURGE-${++hazardSequence}`,
+        x: position.x,
+        y: position.y,
+        previousX: position.x,
+        previousY: position.y,
+        distance: 0,
+        radius,
+        baseSpeed,
+        speed: baseSpeed + conveyor.speed,
+        phase: Math.random() * Math.PI * 2,
+        collisionRisk: false,
+        blockedBy: "",
+      });
+      spawnTimer = currentLevel.spawnInterval * (1 - difficultyRamp);
+    } else {
+      spawnTimer = 0.12;
+    }
   }
 
   for (const hazard of hazards) {
-    hazard.distance += hazard.speed * deltaTime;
-    const position = getRoutePosition(hazard.distance, layout);
+    hazard.collisionRisk = false;
+    hazard.blockedBy = "";
+    hazard.previousX = hazard.x;
+    hazard.previousY = hazard.y;
+    hazard.speed = hazard.baseSpeed + conveyor.speed;
+    const nextDistance = hazard.distance + hazard.speed * deltaTime;
+    const nextPosition = getRoutePosition(Math.min(nextDistance, layout.pathLength), layout);
+    const obstacle = getStaticObstacleAt(nextPosition.x, nextPosition.y, hazard.radius);
+    if (obstacle) {
+      hazard.blockedBy = obstacle.id;
+      hazard.collisionRisk = true;
+    } else {
+      hazard.distance = nextDistance;
+    }
+  }
+
+  const orderedHazards = [...hazards].sort((first, second) => first.distance - second.distance);
+  for (let index = orderedHazards.length - 2; index >= 0; index -= 1) {
+    const following = orderedHazards[index];
+    const leading = orderedHazards[index + 1];
+    const minimumGap = getHazardSeparation(following, leading, conveyor.speed);
+    if (leading.distance - following.distance < minimumGap) {
+      following.distance = Math.max(0, leading.distance - minimumGap);
+      following.collisionRisk = true;
+      leading.collisionRisk = true;
+    }
+  }
+
+  for (const hazard of hazards) {
+    const position = getRoutePosition(Math.min(hazard.distance, layout.pathLength), layout);
     hazard.x = position.x;
     hazard.y = position.y;
   }
@@ -628,7 +889,14 @@ function updateRun(deltaTime, layout) {
   for (let hazardIndex = hazards.length - 1; hazardIndex >= 0; hazardIndex -= 1) {
     const hazard = hazards[hazardIndex];
     const projectileIndex = projectiles.findIndex((projectile) => (
-      Math.hypot(projectile.x - hazard.x, projectile.y - hazard.y) < projectile.radius + hazard.radius
+      circlesOverlapDuringMotion(
+        { x: projectile.previousX, y: projectile.previousY },
+        { x: projectile.x, y: projectile.y },
+        projectile.radius,
+        { x: hazard.previousX, y: hazard.previousY },
+        { x: hazard.x, y: hazard.y },
+        hazard.radius,
+      )
     ));
 
     if (projectileIndex !== -1) {
@@ -640,7 +908,14 @@ function updateRun(deltaTime, layout) {
       continue;
     }
 
-    if (Math.hypot(player.x - hazard.x, player.y - hazard.y) < hazard.radius + playerCollisionRadius) {
+    if (circlesOverlapDuringMotion(
+      previousPlayerPosition,
+      player,
+      playerCollisionRadius,
+      { x: hazard.previousX, y: hazard.previousY },
+      { x: hazard.x, y: hazard.y },
+      hazard.radius,
+    )) {
       hazards.splice(hazardIndex, 1);
       takeDamage("Surge impact.");
       continue;
@@ -651,6 +926,8 @@ function updateRun(deltaTime, layout) {
       takeDamage("A surge got through.");
     }
   }
+
+  updateCollisionWarnings(conveyor.speed);
 }
 
 function drawHazard(hazard, time) {
@@ -671,6 +948,18 @@ function drawHazard(hazard, time) {
   context.arc(hazard.x, hazard.y, hazard.radius * flicker, 0, Math.PI * 2);
   context.fill();
   context.stroke();
+
+  if (hazard.collisionRisk) {
+    const warningPulse = hazard.radius + 4 + (Math.sin(time * 14) + 1) * 2;
+    context.strokeStyle = "#ff625c";
+    context.shadowColor = "#ff625c";
+    context.shadowBlur = 8;
+    context.lineWidth = 1.5;
+    context.beginPath();
+    context.arc(hazard.x, hazard.y, warningPulse, 0, Math.PI * 2);
+    context.stroke();
+    context.shadowBlur = 0;
+  }
 }
 
 function drawPlayer(time) {
@@ -764,10 +1053,10 @@ function resizeCanvas() {
       hazard.y = position.y;
     });
     projectiles = projectiles.filter((projectile) => (
-      projectile.x + projectile.radius > layout.room.left &&
-      projectile.x - projectile.radius < layout.room.right &&
-      projectile.y + projectile.radius > layout.room.top &&
-      projectile.y - projectile.radius < layout.room.bottom
+      projectile.x - projectile.radius > layout.room.left + mapWallThickness &&
+      projectile.x + projectile.radius < layout.room.right - mapWallThickness &&
+      projectile.y - projectile.radius > layout.room.top + mapWallThickness &&
+      projectile.y + projectile.radius < layout.room.bottom - mapWallThickness
     ));
   }
 }
@@ -887,15 +1176,17 @@ function drawMapFloor(layout, time, conveyorSpeed) {
   context.fillRect(room.left, room.top + wallWidth, wallWidth, room.bottom - room.top - wallWidth * 2);
   context.fillRect(room.right - wallWidth, room.top + wallWidth, wallWidth, room.bottom - room.top - wallWidth * 2);
 
-  context.fillStyle = "rgba(192, 211, 202, 0.65)";
-  context.font = "6px monospace";
-  context.textAlign = "center";
-  context.fillText(
-    `BELT ${Math.round(conveyorSpeed)} PX/S | R+ SLOWER / R- FASTER`,
-    width / 2,
-    (layout.rows[0] + layout.rows[1]) / 2,
-    width - 40,
-  );
+  if (!layout.compactRoute) {
+    context.fillStyle = "rgba(192, 211, 202, 0.65)";
+    context.font = "6px monospace";
+    context.textAlign = "center";
+    context.fillText(
+      `BELT ${Math.round(conveyorSpeed)} PX/S | R+ SLOWER / R- FASTER`,
+      width / 2,
+      (layout.rows[0] + layout.rows[1]) / 2,
+      width - 40,
+    );
+  }
   context.textAlign = "left";
 }
 
@@ -1102,10 +1393,11 @@ class ElectricalPanel {
 }
 
 class RheostatAssembly {
-  constructor(id, x, y, requiredResistance) {
+  constructor(id, x, y, requiredResistance, scale = 1) {
     this.id = id;
     this.x = x;
     this.y = y;
+    this.scale = scale;
     this.requiredResistance = requiredResistance;
     this.requiredControlPosition = (requiredResistance - 1) / (resistanceLevelCount - 1);
     this.resistance = 1;
@@ -1155,6 +1447,10 @@ class RheostatAssembly {
   }
 
   draw(time, nearby) {
+    context.save();
+    context.translate(this.x, this.y);
+    context.scale(this.scale, this.scale);
+    context.translate(-this.x, -this.y);
     const left = this.x - 36;
     const top = this.y - 21;
     const conditionColors = {
@@ -1242,7 +1538,7 @@ class RheostatAssembly {
       context.font = "6px monospace";
       context.fillText("E / DRAG", this.x, top - 7);
     }
-    context.textAlign = "left";
+    context.restore();
   }
 }
 
@@ -1289,9 +1585,12 @@ class HazardZone {
     if (!this.isActive(time, components)) {
       return false;
     }
-    const nearestX = Math.max(Math.abs(target.x - this.x) - this.width / 2, 0);
-    const nearestY = Math.max(Math.abs(target.y - this.y) - this.height / 2, 0);
-    return Math.hypot(nearestX, nearestY) < 10;
+    return distanceToBounds(target.x, target.y, {
+      left: this.x - this.width / 2,
+      top: this.y - this.height / 2,
+      right: this.x + this.width / 2,
+      bottom: this.y + this.height / 2,
+    }) < playerCollisionRadius;
   }
 
   draw(time, components) {
@@ -1351,12 +1650,29 @@ function ensureComponents(layout) {
   const gap = layout.rows[1] - layout.rows[0];
   const zoneWidth = Math.min(64, Math.max(44, span * 0.16));
   const zoneHeight = Math.min(26, Math.max(18, gap * 0.3));
-  const firstGapY = (layout.rows[0] + layout.rows[1]) / 2;
-  const secondGapY = (layout.rows[1] + layout.rows[2]) / 2;
+  const centerGapY = (layout.rows[0] + layout.rows[layout.rows.length - 1]) / 2;
+  const firstGapY = layout.compactRoute
+    ? centerGapY
+    : (layout.rows[0] + layout.rows[1]) / 2;
+  const secondGapY = layout.compactRoute
+    ? centerGapY
+    : (layout.rows[1] + layout.rows[2]) / 2;
   const panelHeight = Math.min(76, Math.max(34, (layout.room.bottom - layout.room.top) * 0.42));
   const panelY = (layout.rows[0] + layout.rows[1]) / 2 - panelHeight / 2;
-  const rheostatOne = new RheostatAssembly("R-01", layout.routeLeft + span * 0.27, firstGapY, 3);
-  const rheostatTwo = new RheostatAssembly("R-02", layout.routeLeft + span * 0.73, secondGapY, 4);
+  const rheostatOne = new RheostatAssembly(
+    "R-01",
+    layout.routeLeft + span * 0.27,
+    firstGapY,
+    3,
+    layout.rheostatScale,
+  );
+  const rheostatTwo = new RheostatAssembly(
+    "R-02",
+    layout.routeLeft + span * 0.73,
+    secondGapY,
+    4,
+    layout.rheostatScale,
+  );
   const resistanceOne = resistances.get(rheostatOne.id);
   const resistanceTwo = resistances.get(rheostatTwo.id);
   if (resistanceOne !== undefined) {
