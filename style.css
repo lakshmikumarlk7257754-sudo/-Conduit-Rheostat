@@ -140,7 +140,7 @@ h1 {
 }
 
 .menu-screen {
-  background: linear-gradient(90deg, rgb(7 15 20 / 94%), rgb(7 15 20 / 80%) 68%, rgb(7 15 20 / 55%));
+  background: linear-gradient(90deg, rgb(7 15 20 / 88%), rgb(7 15 20 / 70%) 68%, rgb(7 15 20 / 40%));
 }
 
 .menu-content {
@@ -180,18 +180,34 @@ h1 {
 }
 
 .level-card {
+  position: relative;
   display: flex;
   min-height: 142px;
   flex-direction: column;
   align-items: flex-start;
   padding: 17px;
-  border: 1px solid #294047;
-  border-radius: 9px;
+  border: 1px solid #415257;
+  border-radius: 5px;
   color: inherit;
   text-align: left;
-  background: rgb(11 24 29 / 84%);
+  background:
+    radial-gradient(circle at 9px 9px, #819092 0 1px, transparent 1.5px),
+    radial-gradient(circle at calc(100% - 9px) 9px, #819092 0 1px, transparent 1.5px),
+    radial-gradient(circle at 9px calc(100% - 9px), #819092 0 1px, transparent 1.5px),
+    radial-gradient(circle at calc(100% - 9px) calc(100% - 9px), #819092 0 1px, transparent 1.5px),
+    linear-gradient(145deg, rgb(42 57 61 / 94%), rgb(15 26 31 / 96%) 42%, rgb(10 19 24 / 96%));
   cursor: pointer;
   transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+
+.level-card::before {
+  position: absolute;
+  top: -1px;
+  left: 18px;
+  width: 34px;
+  height: 2px;
+  background: #718084;
+  content: "";
 }
 
 .level-card:hover {
@@ -201,8 +217,18 @@ h1 {
 
 .level-card.is-selected {
   border-color: #58c9aa;
-  background: rgb(33 82 72 / 33%);
-  box-shadow: inset 0 0 0 1px rgb(88 201 170 / 18%);
+  background:
+    radial-gradient(circle at 9px 9px, #9be8d2 0 1px, transparent 1.5px),
+    radial-gradient(circle at calc(100% - 9px) 9px, #9be8d2 0 1px, transparent 1.5px),
+    radial-gradient(circle at 9px calc(100% - 9px), #9be8d2 0 1px, transparent 1.5px),
+    radial-gradient(circle at calc(100% - 9px) calc(100% - 9px), #9be8d2 0 1px, transparent 1.5px),
+    linear-gradient(145deg, rgb(37 77 70 / 96%), rgb(14 38 36 / 97%) 48%, rgb(10 25 28 / 97%));
+  box-shadow: inset 0 0 0 1px rgb(88 201 170 / 18%), 0 0 18px rgb(54 186 155 / 10%);
+}
+
+.level-card.is-selected::before {
+  background: #73e8c5;
+  box-shadow: 0 0 9px rgb(94 232 197 / 70%);
 }
 
 .level-card:focus-visible,
