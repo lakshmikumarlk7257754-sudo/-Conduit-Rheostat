@@ -14,28 +14,45 @@ const menuTitle = document.querySelector("#menu-title");
 const startButton = document.querySelector("#start-button");
 const backButton = document.querySelector("#back-button");
 const retryButton = document.querySelector("#retry-button");
+const continueButton = document.querySelector("#continue-button");
 const gameTitle = document.querySelector("#game-title");
 const livesValue = document.querySelector("#lives-value");
 const scoreValue = document.querySelector("#score-value");
 const beltSpeedValue = document.querySelector("#belt-speed-value");
+const objectiveValue = document.querySelector("#objective-value");
 const runStatus = document.querySelector("#run-status");
 const collisionWarning = document.querySelector("#collision-warning");
 const footerMessage = document.querySelector("#footer-message");
 const footerStatus = document.querySelector("#footer-status");
+const progressStatus = document.querySelector("#progress-status");
 const levelCards = document.querySelectorAll("[data-level]");
 const levels = {
   "1": {
     title: "Level 1 — First Current",
+    instructions: "Tune the rheostats and survive for 60 seconds.",
+    survivalTarget: 60,
+    conveyorBaseSpeed: 24,
     spawnInterval: 1.25,
     hazardSpeed: 82,
+    spotlightEnabled: false,
+    electricalHazardsEnabled: false,
   },
   "2": {
     title: "Level 2 — Overload",
+    instructions: "Survive for 90 seconds. Avoid the spotlight and live fields.",
+    survivalTarget: 90,
+    conveyorBaseSpeed: 36,
     spawnInterval: 0.82,
     hazardSpeed: 122,
+    spotlightEnabled: true,
+    electricalHazardsEnabled: true,
   },
 };
 let selectedLevel = "1";
+let level2Unlocked = false;
+let levelCompleted = false;
+let lastProgressSecond = -1;
+const progressionStorageKey = "conduit-rheostat-level-2-unlocked";
 
 if (
   !menuScreen ||
@@ -45,17 +62,28 @@ if (
   !startButton ||
   !backButton ||
   !retryButton ||
+  !continueButton ||
   !gameTitle ||
   !livesValue ||
   !scoreValue ||
   !beltSpeedValue ||
+  !objectiveValue ||
   !runStatus ||
   !collisionWarning ||
   !footerMessage ||
   !footerStatus ||
+  !progressStatus ||
   levelCards.length === 0
 ) {
   throw new Error("Unable to initialize the game interface.");
+}
+
+try {
+  level2Unlocked = window.localStorage.getItem(progressionStorageKey) === "true";
+} catch (error) {
+  console.error("Unable to load level progression from browser storage.", error);
+  progressStatus.textContent = "Browser storage is unavailable; unlock progress may not persist.";
+  progressStatus.hidden = false;
 }
 
 let width = 0;
@@ -166,7 +194,7 @@ function getMapLayout() {
     points,
     pathLength,
     conveyorWidth,
-    conveyorSpeed: 36,
+    conveyorSpeed: currentLevel.conveyorBaseSpeed,
     rollerSpacing: 19,
     routeLeft,
     routeRight,
@@ -231,35 +259,102 @@ function getRouteProjection(position, layout) {
   return closest;
 }
 
+function updateLevelCards() {
+  levelCards.forEach((card) => {
+    if (!(card instanceof HTMLButtonElement)) {
+      throw new Error("Level selection controls must be buttons.");
+    }
+
+    const level = card.dataset.level;
+    if (!level || !levels[level]) {
+      throw new Error(`Unknown game level: ${level}`);
+    }
+
+    const isLocked = level === "2" && !level2Unlocked;
+    const description = card.querySelector(".level-description");
+    if (!(description instanceof HTMLElement)) {
+      throw new Error(`Unable to find the description for level ${level}.`);
+    }
+
+    card.disabled = isLocked;
+    card.setAttribute("aria-disabled", String(isLocked));
+    description.textContent = isLocked
+      ? `Locked — survive Level 1 for ${levels["1"].survivalTarget} seconds to unlock.`
+      : level === "1"
+        ? `Learn the controls and survive for ${levels["1"].survivalTarget} seconds to unlock Level 2.`
+        : `Survive for ${levels[level].survivalTarget} seconds. Avoid the spotlight and live fields.`;
+  });
+}
+
+function selectLevel(level, selectedCard) {
+  if (!levels[level]) {
+    throw new Error(`Unknown game level: ${level}`);
+  }
+  if (level === "2" && !level2Unlocked) {
+    return;
+  }
+
+  selectedLevel = level;
+  levelCards.forEach((levelCard) => {
+    const isSelected = levelCard === selectedCard;
+    levelCard.classList.toggle("is-selected", isSelected);
+    levelCard.setAttribute("aria-pressed", String(isSelected));
+  });
+}
+
+function setProgressStatus(message) {
+  progressStatus.textContent = message;
+  progressStatus.hidden = !message;
+}
+
+function startLevel(level) {
+  const nextLevel = levels[level];
+  if (!nextLevel) {
+    throw new Error(`Unknown game level: ${level}`);
+  }
+  if (level === "2" && !level2Unlocked) {
+    setProgressStatus(`Survive Level 1 for ${levels["1"].survivalTarget} seconds to unlock Level 2.`);
+    menuTitle.focus();
+    return;
+  }
+
+  const selectedCard = Array.from(levelCards).find((card) => card.dataset.level === level);
+  if (!selectedCard) {
+    throw new Error(`Unable to find the selection control for level ${level}.`);
+  }
+  selectLevel(level, selectedCard);
+  currentLevel = nextLevel;
+  gameTitle.textContent = currentLevel.title;
+  footerMessage.textContent = `${currentLevel.title} — ${currentLevel.instructions}`;
+  footerStatus.textContent = "RUN ACTIVE";
+  menuScreen.hidden = true;
+  activeScreen.hidden = false;
+  activeScreen.classList.remove("level-transition");
+  void activeScreen.offsetWidth;
+  activeScreen.classList.add("level-transition");
+  resetRun();
+  gameTitle.focus();
+}
+
+updateLevelCards();
+
 levelCards.forEach((card) => {
   card.addEventListener("click", () => {
     const level = card.dataset.level;
     if (!level || !levels[level]) {
       throw new Error(`Unknown game level: ${level}`);
     }
-
-    selectedLevel = level;
-    levelCards.forEach((levelCard) => {
-      const isSelected = levelCard === card;
-      levelCard.classList.toggle("is-selected", isSelected);
-      levelCard.setAttribute("aria-pressed", String(isSelected));
-    });
+    selectLevel(level, card);
   });
 });
 
 startButton.addEventListener("click", () => {
-  currentLevel = levels[selectedLevel];
-  menuScreen.hidden = true;
-  activeScreen.hidden = false;
-  gameTitle.textContent = currentLevel.title;
-  footerMessage.textContent = `${currentLevel.title} — defend the reactor.`;
-  footerStatus.textContent = "RUN ACTIVE";
-  resetRun();
-  gameTitle.focus();
+  startLevel(selectedLevel);
 });
 
 backButton.addEventListener("click", () => {
   runActive = false;
+  continueButton.hidden = true;
   pressedKeys.clear();
   collisionWarning.textContent = "";
   collisionWarning.hidden = true;
@@ -274,6 +369,10 @@ backButton.addEventListener("click", () => {
 retryButton.addEventListener("click", () => {
   resetRun();
   gameTitle.focus();
+});
+
+continueButton.addEventListener("click", () => {
+  startLevel("2");
 });
 
 window.addEventListener("keydown", (event) => {
@@ -551,6 +650,8 @@ function resetRun() {
   score = 0;
   kills = 0;
   elapsedTime = 0;
+  lastProgressSecond = -1;
+  levelCompleted = false;
   spawnTimer = 0.65;
   fireTimer = 0;
   invulnerabilityTimer = 0;
@@ -566,10 +667,12 @@ function resetRun() {
   collisionWarning.textContent = "";
   collisionWarning.hidden = true;
   collisionWarning.dataset.state = "";
+  continueButton.hidden = true;
   retryButton.hidden = true;
   livesValue.textContent = `${lives} / 3`;
   scoreValue.textContent = String(score).padStart(5, "0");
-  setRunFeedback("Protect the reactor. Stay sharp.");
+  objectiveValue.textContent = `00:00 / ${formatDuration(currentLevel.survivalTarget)}`;
+  setRunFeedback(currentLevel.instructions);
   footerStatus.textContent = "RUN ACTIVE";
   components = [];
   componentLayoutKey = "";
@@ -585,6 +688,54 @@ function resetRun() {
   gameOver = false;
   runActive = true;
   lastFrameTime = 0;
+}
+
+function formatDuration(seconds) {
+  const minutes = Math.floor(seconds / 60);
+  const remainingSeconds = seconds % 60;
+  return `${String(minutes).padStart(2, "0")}:${String(remainingSeconds).padStart(2, "0")}`;
+}
+
+function completeLevel() {
+  if (!runActive) {
+    return;
+  }
+
+  runActive = false;
+  gameOver = true;
+  levelCompleted = true;
+  pressedKeys.clear();
+  collisionWarning.hidden = true;
+  collisionWarning.dataset.state = "";
+
+  if (selectedLevel === "1") {
+    level2Unlocked = true;
+    let saved = true;
+    try {
+      window.localStorage.setItem(progressionStorageKey, "true");
+      setProgressStatus("");
+    } catch (error) {
+      saved = false;
+      console.error("Unable to save level progression to browser storage.", error);
+      setProgressStatus("Level 2 is unlocked for this session, but browser storage could not save it.");
+    }
+    updateLevelCards();
+    continueButton.hidden = false;
+    retryButton.hidden = true;
+    setRunFeedback(
+      saved
+        ? "Level 1 clear — Level 2 is unlocked and saved in this browser."
+        : "Level 1 clear — Level 2 is unlocked for this session.",
+      "correct",
+    );
+    footerStatus.textContent = "LEVEL 1 COMPLETE";
+    return;
+  }
+
+  continueButton.hidden = true;
+  retryButton.hidden = false;
+  setRunFeedback("Level 2 clear — the substation is stable.", "correct");
+  footerStatus.textContent = "LEVEL 2 COMPLETE";
 }
 
 function takeDamage(message) {
@@ -603,6 +754,7 @@ function takeDamage(message) {
     collisionWarning.hidden = true;
     collisionWarning.dataset.state = "";
     setRunFeedback(`Circuit breached — final score ${score}.`, "damage");
+    continueButton.hidden = true;
     retryButton.hidden = false;
     footerStatus.textContent = "CIRCUIT BREACHED";
     return;
@@ -734,6 +886,13 @@ function isInsideSpotlight(position, spotlight) {
 }
 
 function updateSpotlightExposure(layout, deltaTime) {
+  if (!currentLevel.spotlightEnabled) {
+    playerInSpotlight = false;
+    spotlightExposure = 0;
+    spotlightDamageApplied = false;
+    return;
+  }
+
   const exposed = isInsideSpotlight(player, getSpotlight(layout, elapsedTime));
   if (exposed) {
     spotlightClearMessageTimer = 0;
@@ -868,6 +1027,11 @@ function updateRun(deltaTime, layout) {
   elapsedTime += deltaTime;
   score = Math.floor(elapsedTime) * 10 + kills * 25;
   scoreValue.textContent = String(score).padStart(5, "0");
+  const elapsedSecond = Math.floor(elapsedTime);
+  if (elapsedSecond !== lastProgressSecond) {
+    lastProgressSecond = elapsedSecond;
+    objectiveValue.textContent = `${formatDuration(Math.min(elapsedSecond, currentLevel.survivalTarget))} / ${formatDuration(currentLevel.survivalTarget)}`;
+  }
   invulnerabilityTimer = Math.max(0, invulnerabilityTimer - deltaTime);
 
   let moveX = 0;
@@ -1049,6 +1213,9 @@ function updateRun(deltaTime, layout) {
   }
 
   updateCollisionWarnings(conveyor.speed);
+  if (runActive && elapsedTime >= currentLevel.survivalTarget) {
+    completeLevel();
+  }
 }
 
 function addSpotlightConePath(spotlight, halfAngle) {
@@ -1079,6 +1246,10 @@ function shadeOutsideSpotlight(layout, spotlight, halfAngle, opacity, blur) {
 }
 
 function drawSpotlight(layout, time) {
+  if (!currentLevel.spotlightEnabled) {
+    return;
+  }
+
   const { room } = layout;
   const spotlight = getSpotlight(layout, time);
   const roomWidth = room.right - room.left;
@@ -1242,10 +1413,10 @@ function drawRun(time) {
     gradient.addColorStop(1, "rgba(6, 13, 17, 0)");
     context.fillStyle = gradient;
     context.fillRect(0, height * 0.35, width, height * 0.3);
-    context.fillStyle = "#ff9278";
+    context.fillStyle = levelCompleted ? "#9dffcf" : "#ff9278";
     context.font = "600 18px monospace";
     context.textAlign = "center";
-    context.fillText("CIRCUIT BREACHED", width / 2, height / 2 + 6);
+    context.fillText(levelCompleted ? "LEVEL COMPLETE" : "CIRCUIT BREACHED", width / 2, height / 2 + 6);
     context.textAlign = "left";
   }
 }
@@ -1805,6 +1976,9 @@ class HazardZone {
     if (this.isCalibrated(components)) {
       return "STABLE";
     }
+    if (!currentLevel.electricalHazardsEnabled) {
+      return "IDLE";
+    }
 
     const cycleTime = time % hazardCycleDuration;
     if (cycleTime < hazardChargeDuration) {
@@ -1958,7 +2132,7 @@ class HazardZone {
 }
 
 function ensureComponents(layout) {
-  const key = [width, height, layout.room.top.toFixed(1)].join(":");
+  const key = [width, height, layout.room.top.toFixed(1), currentLevel.conveyorBaseSpeed].join(":");
   if (key === componentLayoutKey) {
     return;
   }
@@ -2110,7 +2284,9 @@ function render(timestamp) {
 
   if (runActive || gameOver) {
     drawRun(time);
-    drawSpotlight(layout, elapsedTime);
+    if (currentLevel.spotlightEnabled) {
+      drawSpotlight(layout, elapsedTime);
+    }
   }
 
   requestAnimationFrame(render);

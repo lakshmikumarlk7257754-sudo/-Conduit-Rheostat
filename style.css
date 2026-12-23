@@ -220,6 +220,17 @@ h1 {
   transform: translateY(-2px);
 }
 
+.level-card:disabled {
+  border-color: #354348;
+  color: #78878a;
+  cursor: not-allowed;
+  opacity: 0.68;
+}
+
+.level-card:disabled:hover {
+  transform: none;
+}
+
 .level-card.is-selected {
   border-color: #58c9aa;
   background:
@@ -260,6 +271,14 @@ h1 {
 .level-description {
   color: #91a7aa;
   font-size: 11px;
+  line-height: 1.5;
+}
+
+.progress-status {
+  margin: -12px 0 16px;
+  color: #ffd18a;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
   line-height: 1.5;
 }
 
@@ -306,6 +325,22 @@ h1 {
   pointer-events: none;
 }
 
+.active-screen.level-transition {
+  animation: level-transition 360ms ease both;
+}
+
+@keyframes level-transition {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .run-panel {
   display: grid;
   width: min(100%, 760px);
@@ -327,6 +362,17 @@ h1 {
 .run-heading .screen-eyebrow {
   margin-bottom: 2px;
   font-size: 8px;
+}
+
+.level-progress {
+  margin: 3px 0 0;
+  color: #93b9ad;
+  font: 8px "DM Mono", monospace;
+  letter-spacing: 0.05em;
+}
+
+.level-progress span {
+  color: #d8f4e8;
 }
 
 .run-panel h2 {
@@ -612,5 +658,11 @@ kbd {
     grid-row: auto;
     flex-direction: row;
     justify-content: flex-end;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .active-screen.level-transition {
+    animation: none;
   }
 }

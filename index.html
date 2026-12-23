@@ -30,17 +30,18 @@
             <p class="screen-eyebrow">Choose your circuit</p>
             <h2 id="menu-title" tabindex="-1">Select a level</h2>
             <p class="screen-intro">Every conduit is a lifeline. How long can you keep the grid alive?</p>
+            <p class="progress-status" id="progress-status" role="status" aria-live="polite" hidden></p>
 
             <div class="level-options" aria-label="Available levels">
               <button class="level-card is-selected" type="button" data-level="1" aria-pressed="true">
                 <span class="level-number">01 / LEVEL 1</span>
                 <span class="level-name">First Current</span>
-                <span class="level-description">Learn the flow. Balance a steady grid as the first power surges roll in.</span>
+                <span class="level-description">Learn the controls and survive for 60 seconds to unlock Level 2.</span>
               </button>
-              <button class="level-card" type="button" data-level="2" aria-pressed="false">
+              <button class="level-card" type="button" data-level="2" aria-pressed="false" aria-disabled="true" disabled>
                 <span class="level-number">02 / LEVEL 2</span>
                 <span class="level-name">Overload</span>
-                <span class="level-description">Face a volatile network where cascading surges leave no room for error.</span>
+                <span class="level-description">Locked — survive Level 1 for 60 seconds to unlock.</span>
               </button>
             </div>
 
@@ -53,6 +54,7 @@
             <div class="run-heading">
               <p class="screen-eyebrow">Grid defense / live</p>
               <h2 id="game-title" tabindex="-1">Level 1</h2>
+              <p class="level-progress">OBJECTIVE <span id="objective-value">00:00 / 01:00</span></p>
             </div>
             <div class="run-vitals" aria-label="Run statistics">
               <span class="vital"><span class="vital-label">INTEGRITY</span><span id="lives-value">3 / 3</span></span>
@@ -66,6 +68,7 @@
             </p>
             <p class="run-status" id="run-status" role="status" aria-live="polite">Protect the reactor. Stay sharp.</p>
             <div class="run-actions">
+              <button class="secondary-button" id="continue-button" type="button" hidden>Continue to Level 2</button>
               <button class="secondary-button" id="retry-button" type="button" hidden>Retry</button>
               <button class="secondary-button" id="back-button" type="button">Back to level select</button>
             </div>
