@@ -125,6 +125,8 @@ function getMapLayout() {
     points,
     pathLength,
     conveyorWidth,
+    conveyorSpeed: 36,
+    rollerSpacing: 19,
     routeLeft,
     routeRight,
     sidePlatformWidth,
@@ -154,6 +156,35 @@ function getRoutePosition(distance, layout) {
   }
 
   return layout.points[layout.points.length - 1];
+}
+
+function getRouteProjection(position, layout) {
+  let routeDistance = 0;
+  let closest = { distance: Infinity, alongRoute: 0, directionX: 0, directionY: 0 };
+
+  for (let index = 1; index < layout.points.length; index += 1) {
+    const start = layout.points[index - 1];
+    const end = layout.points[index];
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const segmentLength = Math.hypot(dx, dy);
+    const progress = Math.max(0, Math.min(1, ((position.x - start.x) * dx + (position.y - start.y) * dy) / (segmentLength ** 2)));
+    const closestX = start.x + dx * progress;
+    const closestY = start.y + dy * progress;
+    const distance = Math.hypot(position.x - closestX, position.y - closestY);
+
+    if (distance < closest.distance) {
+      closest = {
+        distance,
+        alongRoute: routeDistance + segmentLength * progress,
+        directionX: dx / segmentLength,
+        directionY: dy / segmentLength,
+      };
+    }
+    routeDistance += segmentLength;
+  }
+
+  return closest;
 }
 
 levelCards.forEach((card) => {
@@ -422,6 +453,12 @@ function updateRun(deltaTime, layout) {
     player.facingY = moveY / magnitude;
     player.x += player.facingX * 245 * deltaTime;
     player.y += player.facingY * 245 * deltaTime;
+  }
+  const conveyor = components.find((component) => component instanceof ConveyorBelt);
+  if (conveyor instanceof ConveyorBelt) {
+    const beltMotion = conveyor.getMotionAt(player);
+    player.x += beltMotion.x * deltaTime;
+    player.y += beltMotion.y * deltaTime;
   }
   player.x = Math.max(layout.bounds.left, Math.min(layout.bounds.right, player.x));
   player.y = Math.max(layout.bounds.top, Math.min(layout.bounds.bottom, player.y));
@@ -736,11 +773,15 @@ function drawMapFloor(layout, time) {
   context.fillStyle = "rgba(192, 211, 202, 0.65)";
   context.font = "6px monospace";
   context.textAlign = "center";
-  context.fillText("RELAY TRENCH / WALKWAY", width / 2, (layout.rows[0] + layout.rows[1]) / 2);
+  context.fillText(
+    `RELAY TRENCH / CONVEYOR ${Math.round(layout.conveyorSpeed)} PX/S`,
+    width / 2,
+    (layout.rows[0] + layout.rows[1]) / 2,
+  );
   context.textAlign = "left";
 }
 
-function drawRelayConveyor(layout, time) {
+function drawRelayConveyor(layout, beltOffset, time) {
   const traceRoute = () => {
     context.beginPath();
     context.moveTo(layout.points[0].x, layout.points[0].y);
@@ -772,19 +813,20 @@ function drawRelayConveyor(layout, time) {
     const segmentLength = Math.hypot(dx, dy);
     const normalX = -dy / segmentLength;
     const normalY = dx / segmentLength;
-    let roller = 0;
+    let roller = 8 + (beltOffset % layout.rollerSpacing);
+    let rollerIndex = 0;
 
-    for (let distance = 11; distance < segmentLength - 7; distance += 19) {
+    for (let distance = roller; distance < segmentLength - 7; distance += layout.rollerSpacing) {
       const centerX = start.x + (dx / segmentLength) * distance;
       const centerY = start.y + (dy / segmentLength) * distance;
       context.beginPath();
       const rollerWidth = layout.conveyorWidth * 0.3;
       context.moveTo(centerX - normalX * rollerWidth, centerY - normalY * rollerWidth);
       context.lineTo(centerX + normalX * rollerWidth, centerY + normalY * rollerWidth);
-      context.strokeStyle = roller % 4 === 0 ? "rgba(200, 165, 92, 0.86)" : "rgba(139, 158, 153, 0.68)";
-      context.lineWidth = roller % 4 === 0 ? 2 : 1;
+      context.strokeStyle = rollerIndex % 4 === 0 ? "rgba(225, 183, 99, 0.95)" : "rgba(158, 177, 170, 0.78)";
+      context.lineWidth = rollerIndex % 4 === 0 ? 2 : 1;
       context.stroke();
-      roller += 1;
+      rollerIndex += 1;
     }
   });
 
@@ -818,10 +860,28 @@ function drawRelayJunction(x, y, radius, time) {
 class ConveyorBelt {
   constructor(layout) {
     this.layout = layout;
+    this.speed = layout.conveyorSpeed;
+    this.rollerSpacing = layout.rollerSpacing;
+    this.offset = 0;
+  }
+
+  update(deltaTime) {
+    this.offset = (this.offset + this.speed * deltaTime) % this.rollerSpacing;
+  }
+
+  getMotionAt(position) {
+    const projection = getRouteProjection(position, this.layout);
+    if (projection.distance > this.layout.conveyorWidth * 0.4) {
+      return { x: 0, y: 0 };
+    }
+    return {
+      x: projection.directionX * this.speed,
+      y: projection.directionY * this.speed,
+    };
   }
 
   draw(time) {
-    drawRelayConveyor(this.layout, time);
+    drawRelayConveyor(this.layout, this.offset, time);
   }
 }
 
@@ -1211,12 +1271,21 @@ function updateComponentFields(time) {
   });
 }
 
+function updateConveyors(deltaTime) {
+  components.forEach((component) => {
+    if (component instanceof ConveyorBelt) {
+      component.update(deltaTime);
+    }
+  });
+}
+
 function render(timestamp) {
   const time = timestamp / 1000;
   const deltaTime = lastFrameTime === 0 ? 0 : Math.min((timestamp - lastFrameTime) / 1000, 0.05);
   lastFrameTime = timestamp;
   const layout = getMapLayout();
   ensureComponents(layout);
+  updateConveyors(deltaTime);
   updateRun(deltaTime, layout);
   updateComponentFields(runActive || gameOver ? elapsedTime : time);
   context.clearRect(0, 0, width, height);
