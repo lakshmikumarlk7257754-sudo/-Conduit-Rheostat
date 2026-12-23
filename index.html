@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#080d12" />
+    <title>Conduit Rheostat — Survival Game</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="game.js" defer></script>
+  </head>
+  <body>
+    <main class="game-shell">
+      <header class="game-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">CR</span>
+          <div>
+            <p class="eyebrow">Survival simulation</p>
+            <h1>Conduit Rheostat</h1>
+          </div>
+        </div>
+        <p class="system-status"><span aria-hidden="true"></span> Systems online</p>
+      </header>
+
+      <section class="game-frame" aria-label="Game area">
+        <canvas id="game-canvas" aria-label="Conduit Rheostat game canvas">
+          Your browser does not support the HTML canvas element.
+        </canvas>
+        <div class="canvas-caption" aria-hidden="true">
+          <span>SECTOR 01</span>
+          <span>POWER GRID // STANDBY</span>
+        </div>
+      </section>
+
+      <footer class="game-footer">
+        <span>Hold the line. Survive the surge.</span>
+        <span class="build-label">INITIALIZING</span>
+      </footer>
+    </main>
+  </body>
+</html>
