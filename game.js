@@ -245,7 +245,7 @@ window.addEventListener("keydown", (event) => {
   if (event.code === "KeyE") {
     event.preventDefault();
     if (!event.repeat) {
-      tuneNearestRheostat();
+      operateNearestControlPoint();
     }
   } else if (movementKeys.has(event.code)) {
     event.preventDefault();
@@ -267,7 +267,24 @@ function getRheostatAt(point) {
     .find((component) => Math.hypot(point.x - (component.x + 15), point.y - (component.y + 2)) <= 14);
 }
 
-function updateRheostatStatus(rheostat) {
+function getPanelAt(point) {
+  return components
+    .filter((component) => component instanceof ElectricalPanel)
+    .find((panel) => (
+      point.x >= panel.x &&
+      point.x <= panel.x + panel.width &&
+      point.y >= panel.y &&
+      point.y <= panel.y + panel.height
+    ));
+}
+
+function distanceToPanel(x, y, panel) {
+  const nearestX = Math.max(panel.x, Math.min(panel.x + panel.width, x));
+  const nearestY = Math.max(panel.y, Math.min(panel.y + panel.height, y));
+  return Math.hypot(x - nearestX, y - nearestY);
+}
+
+function updateRheostatStatus(rheostat, controlPointLabel = "") {
   const linkedZone = components.find((component) => (
     component instanceof HazardZone && component.rheostatId === rheostat.id
   ));
@@ -282,16 +299,17 @@ function updateRheostatStatus(rheostat) {
     ? `holding at ${Math.round(conveyor.speed)}`
     : `${speedDifference > 0 ? "speeding up to" : "slowing down to"} ${Math.round(conveyor.targetSpeed)}`;
   const speedFeedback = `Conveyor ${beltResponse} px/s.`;
+  const interactionFeedback = controlPointLabel ? `${controlPointLabel} operated — ` : "";
   if (rheostat.isAligned()) {
     setRunFeedback(
-      `${rheostat.id} aligned: ${rheostat.coilResistance} Ω. ${linkedZone?.id} field stabilized. ${speedFeedback}`,
+      `${interactionFeedback}${rheostat.id} aligned: ${rheostat.coilResistance} Ω. ${linkedZone?.id} field stabilized. ${speedFeedback}`,
       "correct",
     );
     return;
   }
 
   setRunFeedback(
-    `${rheostat.id} misaligned: ${rheostat.coilResistance} Ω. Target ${rheostat.requiredResistance * 10} Ω (${rheostat.requiredResistance}/${resistanceLevelCount}); ${linkedZone?.id} field ${linkedZone?.fieldCondition.toLowerCase()}. ${speedFeedback}`,
+    `${interactionFeedback}${rheostat.id} misaligned: ${rheostat.coilResistance} Ω. Target ${rheostat.requiredResistance * 10} Ω (${rheostat.requiredResistance}/${resistanceLevelCount}); ${linkedZone?.id} field ${linkedZone?.fieldCondition.toLowerCase()}. ${speedFeedback}`,
     "incorrect",
   );
 }
@@ -322,15 +340,23 @@ canvas.addEventListener("pointerdown", (event) => {
     return;
   }
 
-  const rheostat = getRheostatAt(getCanvasPoint(event));
-  if (!rheostat) {
+  const point = getCanvasPoint(event);
+  const rheostat = getRheostatAt(point);
+  if (rheostat) {
+    event.preventDefault();
+    draggingRheostatId = rheostat.id;
+    canvas.setPointerCapture(event.pointerId);
+    setRheostatFromPointer(rheostat, point, true);
+    return;
+  }
+
+  const panel = getPanelAt(point);
+  if (!panel) {
     return;
   }
 
   event.preventDefault();
-  draggingRheostatId = rheostat.id;
-  canvas.setPointerCapture(event.pointerId);
-  setRheostatFromPointer(rheostat, getCanvasPoint(event), true);
+  operatePanel(panel);
 });
 
 canvas.addEventListener("pointermove", (event) => {
@@ -343,7 +369,7 @@ canvas.addEventListener("pointermove", (event) => {
     return;
   }
 
-  canvas.dataset.rheostatHover = String(Boolean(getRheostatAt(point)));
+  canvas.dataset.controlHover = String(Boolean(getRheostatAt(point) || getPanelAt(point)));
 });
 
 function stopRheostatDrag() {
@@ -355,7 +381,7 @@ canvas.addEventListener("pointercancel", stopRheostatDrag);
 canvas.addEventListener("lostpointercapture", stopRheostatDrag);
 canvas.addEventListener("pointerleave", () => {
   if (!draggingRheostatId) {
-    canvas.dataset.rheostatHover = "false";
+    canvas.dataset.controlHover = "false";
   }
 });
 
@@ -428,21 +454,45 @@ function takeDamage(message) {
   setRunFeedback(`${message} ${lives} ${lives === 1 ? "life" : "lives"} remaining.`, "damage");
 }
 
-function tuneNearestRheostat() {
+function operatePanel(panel) {
+  const rheostat = components.find((component) => (
+    component instanceof RheostatAssembly && component.id === panel.rheostatId
+  ));
+  if (!(rheostat instanceof RheostatAssembly)) {
+    throw new Error(`Unable to find rheostat ${panel.rheostatId} for ${panel.id}.`);
+  }
+
+  panel.activate(elapsedTime);
+  rheostat.adjust();
+  updateRheostatStatus(rheostat, panel.id);
+}
+
+function operateNearestControlPoint() {
   let nearest = null;
   let nearestDistance = Infinity;
   components.forEach((component) => {
-    if (component instanceof RheostatAssembly) {
-      const distance = Math.hypot(player.x - component.x, player.y - component.y);
-      if (distance < nearestDistance) {
-        nearest = component;
-        nearestDistance = distance;
-      }
+    const isRheostat = component instanceof RheostatAssembly;
+    const isPanel = component instanceof ElectricalPanel;
+    if (!isRheostat && !isPanel) {
+      return;
+    }
+
+    const distance = isRheostat
+      ? Math.hypot(player.x - component.x, player.y - component.y)
+      : distanceToPanel(player.x, player.y, component);
+    if (distance <= component.interactionRadius && distance < nearestDistance) {
+      nearest = component;
+      nearestDistance = distance;
     }
   });
 
-  if (!nearest || nearestDistance > nearest.interactionRadius) {
-    setRunFeedback("Move closer to a rheostat to adjust resistance.");
+  if (!nearest) {
+    setRunFeedback("Move closer to a rheostat or control panel to adjust resistance.");
+    return;
+  }
+
+  if (nearest instanceof ElectricalPanel) {
+    operatePanel(nearest);
     return;
   }
 
@@ -461,9 +511,7 @@ function isPlayerPositionWalkable(x, y, layout) {
       return false;
     }
 
-    const nearestX = Math.max(component.x, Math.min(component.x + component.width, x));
-    const nearestY = Math.max(component.y, Math.min(component.y + component.height, y));
-    return Math.hypot(x - nearestX, y - nearestY) < playerCollisionRadius;
+    return distanceToPanel(x, y, component) < playerCollisionRadius;
   });
 }
 
@@ -746,7 +794,7 @@ function drawBeam(x, y, beamWidth, beamHeight) {
   }
 }
 
-function drawPanel(x, y, panelWidth, panelHeight, time, label) {
+function drawPanel(x, y, panelWidth, panelHeight, time, label, linkedRheostatId, nearby, feedbackActive) {
   const metal = context.createLinearGradient(x, y, x + panelWidth, y + panelHeight);
   metal.addColorStop(0, "#718084");
   metal.addColorStop(0.18, "#344247");
@@ -755,19 +803,25 @@ function drawPanel(x, y, panelWidth, panelHeight, time, label) {
   context.fillRect(x + 2, y + 3, panelWidth, panelHeight);
   context.fillStyle = metal;
   context.fillRect(x, y, panelWidth, panelHeight);
-  context.strokeStyle = "#97a3a1";
+  context.strokeStyle = feedbackActive ? "#fff0b2" : nearby ? "#83f2ce" : "#97a3a1";
+  context.shadowColor = feedbackActive ? "#ffe3a1" : "#56e1bb";
+  context.shadowBlur = feedbackActive ? 10 : nearby ? 6 : 0;
   context.lineWidth = 1;
   context.strokeRect(x + 0.5, y + 0.5, panelWidth - 1, panelHeight - 1);
+  context.shadowBlur = 0;
 
   context.fillStyle = "#152125";
   context.fillRect(x + 4, y + 5, panelWidth - 8, 17);
-  context.fillStyle = "#c3d0cc";
-  context.font = "6px monospace";
+  context.fillStyle = feedbackActive ? "#fff0b2" : "#c3d0cc";
+  context.font = panelWidth < 38 ? "4px monospace" : "6px monospace";
   context.textAlign = "left";
-  context.fillText(label, x + 6, y + 15, panelWidth - 12);
-  context.fillStyle = "rgba(97, 226, 190, 0.75)";
-  context.shadowColor = "#56e1bb";
-  context.shadowBlur = 7;
+  context.fillText(panelWidth < 38 ? label.replace("PANEL ", "P-") : label, x + 6, y + 12, panelWidth - 17);
+  context.fillStyle = "#8debd0";
+  context.font = panelWidth < 38 ? "4px monospace" : "5px monospace";
+  context.fillText(linkedRheostatId, x + 6, y + 20, panelWidth - 17);
+  context.fillStyle = feedbackActive ? "#fff0b2" : nearby ? "#83f2ce" : "rgba(97, 226, 190, 0.75)";
+  context.shadowColor = feedbackActive ? "#ffe3a1" : "#56e1bb";
+  context.shadowBlur = feedbackActive ? 10 : nearby ? 9 : 7;
   context.beginPath();
   context.arc(x + panelWidth - 7, y + 10, 1.5 + (Math.sin(time * 2.2) + 1) * 0.35, 0, Math.PI * 2);
   context.fill();
@@ -1017,16 +1071,33 @@ class PlasmaConduit {
 }
 
 class ElectricalPanel {
-  constructor(id, x, y, width, height) {
+  constructor(id, x, y, width, height, rheostatId) {
     this.id = id;
     this.x = x;
     this.y = y;
     this.width = width;
     this.height = height;
+    this.rheostatId = rheostatId;
+    this.interactionRadius = 36;
+    this.feedbackUntil = 0;
   }
 
-  draw(time) {
-    drawPanel(this.x, this.y, this.width, this.height, time, this.id);
+  activate(time) {
+    this.feedbackUntil = time + 0.75;
+  }
+
+  draw(time, nearby, linkedRheostat) {
+    drawPanel(
+      this.x,
+      this.y,
+      this.width,
+      this.height,
+      time,
+      this.id,
+      linkedRheostat.id,
+      nearby,
+      time < this.feedbackUntil,
+    );
   }
 }
 
@@ -1298,13 +1369,14 @@ function ensureComponents(layout) {
   components = [
     new ConveyorBelt(layout),
     new PlasmaConduit(layout),
-    new ElectricalPanel("PANEL A", layout.room.left + 4, panelY, layout.sidePlatformWidth, panelHeight),
+    new ElectricalPanel("PANEL A", layout.room.left + 4, panelY, layout.sidePlatformWidth, panelHeight, rheostatOne.id),
     new ElectricalPanel(
       "PANEL B",
       layout.room.right - layout.sidePlatformWidth - 4,
       panelY,
       layout.sidePlatformWidth,
       panelHeight,
+      rheostatTwo.id,
     ),
     rheostatOne,
     new HazardZone(
@@ -1343,7 +1415,14 @@ function drawComponents(time) {
     } else if (component instanceof PlasmaConduit) {
       component.draw(time);
     } else if (component instanceof ElectricalPanel) {
-      component.draw(time);
+      const linkedRheostat = components.find((candidate) => (
+        candidate instanceof RheostatAssembly && candidate.id === component.rheostatId
+      ));
+      if (!(linkedRheostat instanceof RheostatAssembly)) {
+        throw new Error(`Unable to find rheostat ${component.rheostatId} for ${component.id}.`);
+      }
+      const nearby = distanceToPanel(player.x, player.y, component) <= component.interactionRadius;
+      component.draw(time, nearby, linkedRheostat);
     } else if (component instanceof RheostatAssembly) {
       const nearby = Math.hypot(player.x - component.x, player.y - component.y) < component.interactionRadius;
       component.draw(time, nearby);
