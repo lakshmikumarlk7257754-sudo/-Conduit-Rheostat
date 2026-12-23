@@ -419,11 +419,19 @@ kbd {
   pointer-events: none;
 }
 
-.collision-warning[data-state="spotlight"] {
+.collision-warning[data-state="spotlight"],
+.collision-warning[data-state="electrical-warning"] {
   border-color: rgb(255 179 91 / 82%);
   color: #ffe0a8;
   background: rgb(42 30 16 / 95%);
   box-shadow: 0 0 16px rgb(255 173 76 / 30%);
+}
+
+.collision-warning[data-state="electrical-active"] {
+  border-color: rgb(255 98 92 / 88%);
+  color: #ffe0db;
+  background: rgb(48 20 24 / 96%);
+  box-shadow: 0 0 16px rgb(255 86 80 / 32%);
 }
 
 .collision-warning[data-state="spotlight-clear"] {

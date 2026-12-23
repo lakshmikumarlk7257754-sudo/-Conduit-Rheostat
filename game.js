@@ -95,6 +95,9 @@ const spotlightRotationSpeed = 0.52;
 const spotlightHalfAngle = Math.PI / 7;
 const spotlightExposureDuration = 1.05;
 const spotlightClearMessageDuration = 1.4;
+const hazardCycleDuration = 5.2;
+const hazardChargeDuration = 1.2;
+const hazardActiveDuration = 2.8;
 const movementKeys = new Set([
   "ArrowUp",
   "ArrowDown",
@@ -799,6 +802,9 @@ function updateCollisionWarnings(conveyorSpeed) {
     }) < playerCollisionRadius + hazardWarningClearance
   ));
   const blockedSurge = hazards.find((hazard) => hazard.blockedBy);
+  const hazardZones = components.filter((component) => component instanceof HazardZone);
+  const chargingZones = hazardZones.filter((zone) => zone.isCharging(elapsedTime, components));
+  const activeZones = hazardZones.filter((zone) => zone.isActive(elapsedTime, components));
   const collisionMessage = approachingSurge
     ? `COLLISION WARNING — ${approachingSurge.id} SURGE APPROACHING.`
     : blockedSurge
@@ -810,9 +816,17 @@ function updateCollisionWarnings(conveyorSpeed) {
           : playerMovementBlocked
             ? "CLEARANCE WARNING — MOVEMENT BLOCKED BY A WALL OR ELECTRICAL STRUCTURE."
             : "";
+  const electricalMessage = chargingZones.length > 0
+    ? `VOLTAGE SURGE SOON — CLEAR ${chargingZones.map((zone) => zone.id).join(", ")}.`
+    : activeZones.length > 0 && !activeField
+      ? `ELECTRICAL SURGE — ${activeZones.map((zone) => zone.id).join(", ")} LIVE.`
+      : "";
   const messages = [];
   if (collisionMessage) {
     messages.push(collisionMessage);
+  }
+  if (electricalMessage) {
+    messages.push(electricalMessage);
   }
   if (playerInSpotlight) {
     messages.push("SPOTLIGHT ACQUIRED — BREAK THE BEAM.");
@@ -824,8 +838,12 @@ function updateCollisionWarnings(conveyorSpeed) {
   if (collisionWarning.textContent !== message) {
     collisionWarning.textContent = message;
   }
-  if (collisionMessage) {
+  if (approachingSurge || blockedSurge || compressedTraffic || playerMovementBlocked) {
     collisionWarning.dataset.state = "";
+  } else if (activeField || activeZones.length > 0) {
+    collisionWarning.dataset.state = "electrical-active";
+  } else if (chargingZones.length > 0) {
+    collisionWarning.dataset.state = "electrical-warning";
   } else if (playerInSpotlight) {
     collisionWarning.dataset.state = "spotlight";
   } else if (spotlightClearMessageTimer > 0) {
@@ -1524,6 +1542,11 @@ class PlasmaConduit {
   }
 
   draw(time) {
+    const zones = components.filter((component) => component instanceof HazardZone);
+    const surging = zones.some((zone) => zone.isActive(time, components));
+    const charging = !surging && zones.some((zone) => zone.isCharging(time, components));
+    const plasmaColor = surging ? "#ff625c" : charging ? "#ffc46a" : "#48e5c2";
+    const pulse = 0.75 + Math.sin(time * 12) * 0.2;
     const traceRoute = () => {
       context.beginPath();
       context.moveTo(this.layout.points[0].x, this.layout.points[0].y);
@@ -1535,30 +1558,41 @@ class PlasmaConduit {
     context.lineCap = "round";
     context.lineJoin = "round";
     traceRoute();
-    context.strokeStyle = "rgba(60, 223, 178, 0.42)";
-    context.lineWidth = 2;
-    context.shadowColor = "#48e5c2";
-    context.shadowBlur = 8;
+    context.strokeStyle = surging
+      ? `rgba(255, 90, 83, ${0.3 + pulse * 0.2})`
+      : charging
+        ? `rgba(255, 185, 92, ${0.3 + pulse * 0.2})`
+        : "rgba(60, 223, 178, 0.42)";
+    context.lineWidth = surging ? 2.6 : 2;
+    context.shadowColor = plasmaColor;
+    context.shadowBlur = surging ? 12 + pulse * 5 : charging ? 9 + pulse * 4 : 8;
     context.stroke();
     context.shadowBlur = 0;
 
     traceRoute();
-    context.strokeStyle = "rgba(183, 255, 228, 0.7)";
+    context.strokeStyle = surging
+      ? "rgba(255, 220, 211, 0.82)"
+      : charging ? "rgba(255, 237, 193, 0.82)" : "rgba(183, 255, 228, 0.7)";
     context.lineWidth = 1;
     context.setLineDash([2, 16]);
-    context.lineDashOffset = -time * 30;
+    context.lineDashOffset = -time * (30 + pulse * 12);
     context.stroke();
     context.setLineDash([]);
     context.lineDashOffset = 0;
 
+    const conveyor = components.find((component) => component instanceof ConveyorBelt);
+    if (!(conveyor instanceof ConveyorBelt)) {
+      throw new Error("Unable to animate conduit sparks without a conveyor belt.");
+    }
+    const sparkSpeed = 36 + conveyor.speed * (surging ? 1.35 : charging ? 1.1 : 0.75);
     for (let spark = 0; spark < 6; spark += 1) {
-      const distance = (time * 72 + (this.layout.pathLength / 6) * spark) % this.layout.pathLength;
+      const distance = (time * sparkSpeed + (this.layout.pathLength / 6) * spark) % this.layout.pathLength;
       const position = getRoutePosition(distance, this.layout);
-      context.fillStyle = "#d3fff1";
-      context.shadowColor = "#57ffd2";
-      context.shadowBlur = 11;
+      context.fillStyle = surging ? "#fff3ef" : charging ? "#fff0bd" : "#d3fff1";
+      context.shadowColor = plasmaColor;
+      context.shadowBlur = surging ? 15 : charging ? 12 : 11;
       context.beginPath();
-      context.arc(position.x, position.y, 2, 0, Math.PI * 2);
+      context.arc(position.x, position.y, surging ? 2.5 : 2, 0, Math.PI * 2);
       context.fill();
     }
     context.shadowBlur = 0;
@@ -1659,6 +1693,7 @@ class RheostatAssembly {
     const top = this.y - 21;
     const conditionColors = {
       IDLE: "#b6a16e",
+      CHARGING: "#ffc46a",
       OVERLOAD: "#ff625c",
       STABLE: "#79e8bb",
       SURGE: "#ffad62",
@@ -1671,7 +1706,9 @@ class RheostatAssembly {
     context.strokeStyle = nearby ? "#83f2ce" : "#899794";
     context.lineWidth = 1;
     context.strokeRect(left + 0.5, top + 0.5, 71, 41);
-    context.fillStyle = this.fieldCondition === "STABLE" ? "#386657" : "#6f5735";
+    context.fillStyle = this.fieldCondition === "STABLE"
+      ? "#386657"
+      : this.fieldCondition === "CHARGING" ? "#806235" : "#6f5735";
     context.fillRect(left + 2, top + 2, 68, 5);
     context.fillStyle = fieldColor;
     context.font = "7px monospace";
@@ -1764,24 +1801,56 @@ class HazardZone {
     return rheostat instanceof RheostatAssembly && rheostat.isAligned();
   }
 
+  getPhase(time, components) {
+    if (this.isCalibrated(components)) {
+      return "STABLE";
+    }
+
+    const cycleTime = time % hazardCycleDuration;
+    if (cycleTime < hazardChargeDuration) {
+      return "CHARGING";
+    }
+    if (cycleTime < hazardChargeDuration + hazardActiveDuration) {
+      return "SURGE";
+    }
+    return "IDLE";
+  }
+
+  getSecondsUntilSurge(time, components) {
+    return this.getPhase(time, components) === "CHARGING"
+      ? hazardChargeDuration - (time % hazardCycleDuration)
+      : null;
+  }
+
   isActive(time, components) {
-    return !this.isCalibrated(components) && time % 4.8 < 3.4;
+    return this.getPhase(time, components) === "SURGE";
+  }
+
+  isCharging(time, components) {
+    return this.getPhase(time, components) === "CHARGING";
   }
 
   update(time, components) {
-    const calibrated = this.isCalibrated(components);
-    const active = this.isActive(time, components);
+    const phase = this.getPhase(time, components);
+    const active = phase === "SURGE";
+    const charging = phase === "CHARGING";
     const rheostat = components.find((component) => component.id === this.rheostatId);
     if (rheostat instanceof RheostatAssembly) {
       const deviation = rheostat.alignmentError;
-      this.fieldCondition = calibrated
+      this.fieldCondition = phase === "STABLE"
         ? "STABLE"
-        : active ? (deviation >= 0.5 ? "OVERLOAD" : "SURGE") : "IDLE";
-      this.fieldStrength = calibrated ? 0 : active ? 0.55 + deviation * 0.45 : deviation * 0.25;
+        : active
+          ? (deviation >= 0.5 ? "OVERLOAD" : "SURGE")
+          : charging ? "CHARGING" : "IDLE";
+      const chargeProgress = Math.min(1, (time % hazardCycleDuration) / hazardChargeDuration);
+      this.fieldStrength = phase === "STABLE"
+        ? 0
+        : active ? 0.55 + deviation * 0.45
+          : charging ? 0.25 + chargeProgress * 0.3 : deviation * 0.25;
       rheostat.updateField(this.fieldStrength, this.fieldCondition);
     } else {
-      this.fieldCondition = active ? "OVERLOAD" : "IDLE";
-      this.fieldStrength = active ? 1 : 0.25;
+      this.fieldCondition = active ? "OVERLOAD" : phase;
+      this.fieldStrength = active ? 1 : charging ? 0.25 : 0.1;
     }
   }
 
@@ -1798,11 +1867,19 @@ class HazardZone {
   }
 
   draw(time, components) {
-    const calibrated = this.isCalibrated(components);
-    const active = this.isActive(time, components);
+    const phase = this.getPhase(time, components);
+    const calibrated = phase === "STABLE";
+    const charging = phase === "CHARGING";
+    const active = phase === "SURGE";
     const left = this.x - this.width / 2;
     const top = this.y - this.height / 2;
-    context.fillStyle = calibrated ? "rgba(25, 102, 78, 0.72)" : "rgba(87, 51, 28, 0.78)";
+    const pulse = 0.65 + (Math.sin(time * 15) + 1) * 0.175;
+    context.save();
+    context.fillStyle = calibrated
+      ? "rgba(25, 102, 78, 0.72)"
+      : active ? "rgba(102, 36, 35, 0.86)"
+        : charging ? `rgba(103, 70, 32, ${0.72 + pulse * 0.12})`
+          : "rgba(58, 42, 29, 0.72)";
     context.fillRect(left, top, this.width, this.height);
     context.save();
     context.beginPath();
@@ -1814,28 +1891,69 @@ class HazardZone {
       context.lineTo(stripeX + this.height, top);
       context.strokeStyle = calibrated
         ? "rgba(89, 218, 162, 0.5)"
-        : active ? "rgba(244, 171, 75, 0.78)" : "rgba(167, 123, 65, 0.36)";
+        : active ? "rgba(255, 119, 106, 0.88)"
+          : charging ? `rgba(255, 193, 105, ${0.48 + pulse * 0.28})`
+            : "rgba(167, 123, 65, 0.36)";
       context.lineWidth = 4;
       context.stroke();
     }
     context.restore();
 
+    context.shadowColor = calibrated ? "#55d99d" : active ? "#ff625c" : charging ? "#ffc46a" : "#91734e";
+    context.shadowBlur = active ? 8 + pulse * 8 : charging ? 3 + pulse * 5 : 0;
     context.strokeStyle = calibrated
       ? "#76e9b2"
-      : active ? (this.fieldCondition === "OVERLOAD" ? "#ff625c" : "#ffc46a") : "#91734e";
-    context.lineWidth = active ? 1.5 : 1;
+      : active ? (this.fieldCondition === "OVERLOAD" ? "#ff625c" : "#ffad62")
+        : charging ? "#ffd184" : "#91734e";
+    context.lineWidth = active || charging ? 1.5 : 1;
     context.strokeRect(left + 0.5, top + 0.5, this.width - 1, this.height - 1);
+    context.shadowBlur = 0;
+
+    if (charging) {
+      const chargeProgress = Math.min(1, (time % hazardCycleDuration) / hazardChargeDuration);
+      context.fillStyle = `rgba(255, 205, 119, ${0.6 + pulse * 0.35})`;
+      context.fillRect(left + 2, top + this.height - 3, (this.width - 4) * chargeProgress, 2);
+    }
+
+    if (charging || active) {
+      context.save();
+      context.lineCap = "round";
+      context.lineWidth = 1;
+      context.shadowColor = active ? "#ff8179" : "#ffd077";
+      context.shadowBlur = active ? 8 : 5;
+      const sparkCount = active ? 5 : 3;
+      for (let index = 0; index < sparkCount; index += 1) {
+        const driftX = (time * (active ? 0.62 : 0.3) + index * 0.381966) % 1;
+        const driftY = (time * (active ? 0.43 : 0.22) + index * 0.618034) % 1;
+        const sparkX = left + 4 + driftX * (this.width - 8);
+        const sparkY = top + 5 + driftY * Math.max(1, this.height - 10);
+        const flicker = 0.45 + (Math.sin(time * 17 + index * 3.4) + 1) * 0.275;
+        context.strokeStyle = active
+          ? `rgba(255, 242, 233, ${flicker})`
+          : `rgba(255, 225, 166, ${flicker})`;
+        context.beginPath();
+        context.moveTo(sparkX - 2, sparkY - 3);
+        context.lineTo(sparkX + 1, sparkY - 1);
+        context.lineTo(sparkX - 1, sparkY + 1);
+        context.lineTo(sparkX + 2, sparkY + 3);
+        context.stroke();
+      }
+      context.restore();
+    }
+
     context.fillStyle = calibrated
       ? "#c1ffe1"
-      : active ? (this.fieldCondition === "OVERLOAD" ? "#ffe0db" : "#fff0ce") : "#c1a16c";
+      : active ? (this.fieldCondition === "OVERLOAD" ? "#ffe0db" : "#fff0ce")
+        : charging ? "#ffe0a3" : "#c1a16c";
     context.font = "6px monospace";
     context.textAlign = "center";
-    context.fillText(
-      `${this.id} ${calibrated ? "SAFE" : active ? this.fieldCondition : "IDLE"}`,
-      this.x,
-      this.y + 2,
-    );
-    context.textAlign = "left";
+    const secondsUntilSurge = this.getSecondsUntilSurge(time, components);
+    const label = calibrated
+      ? `${this.id} SAFE`
+      : charging ? `${this.id} ${secondsUntilSurge.toFixed(1)}s`
+        : `${this.id} ${active ? this.fieldCondition : "IDLE"}`;
+    context.fillText(label, this.x, this.y + 2, this.width - 4);
+    context.restore();
   }
 }
 
