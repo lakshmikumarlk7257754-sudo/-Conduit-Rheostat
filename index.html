@@ -25,6 +25,39 @@
         <canvas id="game-canvas" aria-label="Conduit Rheostat game canvas">
           Your browser does not support the HTML canvas element.
         </canvas>
+        <section class="screen menu-screen" id="menu-screen" aria-labelledby="menu-title">
+          <div class="menu-content">
+            <p class="screen-eyebrow">Choose your circuit</p>
+            <h2 id="menu-title" tabindex="-1">Select a level</h2>
+            <p class="screen-intro">Every conduit is a lifeline. How long can you keep the grid alive?</p>
+
+            <div class="level-options" aria-label="Available levels">
+              <button class="level-card is-selected" type="button" data-level="1" aria-pressed="true">
+                <span class="level-number">01 / LEVEL 1</span>
+                <span class="level-name">First Current</span>
+                <span class="level-description">Learn the flow. Balance a steady grid as the first power surges roll in.</span>
+              </button>
+              <button class="level-card" type="button" data-level="2" aria-pressed="false">
+                <span class="level-number">02 / LEVEL 2</span>
+                <span class="level-name">Overload</span>
+                <span class="level-description">Face a volatile network where cascading surges leave no room for error.</span>
+              </button>
+            </div>
+
+            <button class="start-button" id="start-button" type="button">Start Game <span aria-hidden="true">→</span></button>
+          </div>
+        </section>
+
+        <section class="screen active-screen" id="active-screen" aria-labelledby="game-title" hidden>
+          <div class="run-panel">
+            <p class="screen-eyebrow">Circuit engaged</p>
+            <h2 id="game-title" tabindex="-1">Level 1</h2>
+            <p id="game-description"></p>
+            <p class="run-status" role="status">Your run is ready. Stay sharp.</p>
+            <button class="secondary-button" id="back-button" type="button">Back to level select</button>
+          </div>
+        </section>
+
         <div class="canvas-caption" aria-hidden="true">
           <span>SECTOR 01</span>
           <span>POWER GRID // STANDBY</span>
@@ -32,8 +65,8 @@
       </section>
 
       <footer class="game-footer">
-        <span>Hold the line. Survive the surge.</span>
-        <span class="build-label">INITIALIZING</span>
+        <span id="footer-message">Hold the line. Survive the surge.</span>
+        <span class="build-label" id="footer-status">SELECT LEVEL</span>
       </footer>
     </main>
   </body>

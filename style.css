@@ -121,8 +121,196 @@ h1 {
   height: 100%;
 }
 
+.screen {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: clamp(22px, 5vw, 56px);
+}
+
+.screen[hidden] {
+  display: none;
+}
+
+.screen:not([hidden]) ~ .canvas-caption {
+  display: none;
+}
+
+.menu-screen {
+  background: linear-gradient(90deg, rgb(7 15 20 / 94%), rgb(7 15 20 / 80%) 68%, rgb(7 15 20 / 55%));
+}
+
+.menu-content {
+  width: min(100%, 720px);
+  margin: auto;
+}
+
+.screen-eyebrow {
+  margin: 0 0 10px;
+  color: #62d8b7;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.17em;
+  text-transform: uppercase;
+}
+
+.screen h2 {
+  margin: 0;
+  color: #eff8f5;
+  font-size: clamp(28px, 5vw, 42px);
+  font-weight: 600;
+  letter-spacing: -0.055em;
+}
+
+.screen-intro {
+  max-width: 470px;
+  margin: 10px 0 25px;
+  color: #a0b3b7;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.level-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.level-card {
+  display: flex;
+  min-height: 142px;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 17px;
+  border: 1px solid #294047;
+  border-radius: 9px;
+  color: inherit;
+  text-align: left;
+  background: rgb(11 24 29 / 84%);
+  cursor: pointer;
+  transition: border-color 160ms ease, background-color 160ms ease, transform 160ms ease;
+}
+
+.level-card:hover {
+  border-color: #4c8c7e;
+  transform: translateY(-2px);
+}
+
+.level-card.is-selected {
+  border-color: #58c9aa;
+  background: rgb(33 82 72 / 33%);
+  box-shadow: inset 0 0 0 1px rgb(88 201 170 / 18%);
+}
+
+.level-card:focus-visible,
+.start-button:focus-visible,
+.secondary-button:focus-visible {
+  outline: 2px solid #8df2d3;
+  outline-offset: 3px;
+}
+
+.level-number {
+  margin-bottom: 9px;
+  color: #67d9b8;
+  font-family: "DM Mono", monospace;
+  font-size: 9px;
+  letter-spacing: 0.12em;
+}
+
+.level-name {
+  margin-bottom: 5px;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.level-description {
+  color: #91a7aa;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.start-button,
+.secondary-button {
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.start-button {
+  display: flex;
+  min-width: 154px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 22px;
+  margin-top: 18px;
+  padding: 13px 17px;
+  color: #07120f;
+  background: #6ce2c0;
+  font-size: 13px;
+}
+
+.start-button:hover {
+  background: #8af0d2;
+  transform: translateY(-1px);
+}
+
+.start-button span {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.active-screen {
+  background: rgb(6 15 19 / 66%);
+}
+
+.run-panel {
+  width: min(100%, 500px);
+  padding: clamp(22px, 5vw, 38px);
+  border: 1px solid rgb(91 161 148 / 38%);
+  border-radius: 12px;
+  background: rgb(8 19 23 / 91%);
+  box-shadow: 0 18px 60px rgb(0 0 0 / 30%);
+}
+
+.run-panel h2 {
+  font-size: clamp(30px, 5vw, 40px);
+}
+
+.run-panel > p:not(.screen-eyebrow) {
+  color: #a0b3b7;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.run-panel .run-status {
+  margin: 20px 0 16px;
+  color: #70d9bb;
+  font-family: "DM Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.secondary-button {
+  padding: 11px 14px;
+  border: 1px solid #36554f;
+  color: #d4e6e1;
+  background: #13251f;
+  font-size: 12px;
+}
+
+.secondary-button:hover {
+  background: #1b352d;
+}
+
 .canvas-caption {
   position: absolute;
+  z-index: 2;
   right: 20px;
   bottom: 17px;
   left: 20px;
@@ -154,6 +342,42 @@ h1 {
   .game-frame {
     height: 68vh;
     min-height: 340px;
+  }
+
+  .screen {
+    padding: 20px 16px;
+  }
+
+  .screen-intro {
+    margin-bottom: 16px;
+    font-size: 12px;
+  }
+
+  .level-options {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .level-card {
+    min-height: auto;
+    padding: 12px 14px;
+  }
+
+  .level-number {
+    margin-bottom: 5px;
+  }
+
+  .level-name {
+    margin-bottom: 3px;
+    font-size: 14px;
+  }
+
+  .level-description {
+    font-size: 10px;
+  }
+
+  .start-button {
+    margin-top: 12px;
   }
 
   .system-status {
