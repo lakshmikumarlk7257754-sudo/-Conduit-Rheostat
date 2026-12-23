@@ -13,8 +13,17 @@ const runPanel = document.querySelector(".run-panel");
 const menuTitle = document.querySelector("#menu-title");
 const startButton = document.querySelector("#start-button");
 const backButton = document.querySelector("#back-button");
-const retryButton = document.querySelector("#retry-button");
 const continueButton = document.querySelector("#continue-button");
+const winScreen = document.querySelector("#win-screen");
+const loseScreen = document.querySelector("#lose-screen");
+const winMessage = document.querySelector("#win-message");
+const loseMessage = document.querySelector("#lose-message");
+const winSummary = document.querySelector("#win-summary");
+const loseSummary = document.querySelector("#lose-summary");
+const winRestartButton = document.querySelector("#win-restart-button");
+const loseRestartButton = document.querySelector("#lose-restart-button");
+const winMenuButton = document.querySelector("#win-menu-button");
+const loseMenuButton = document.querySelector("#lose-menu-button");
 const gameTitle = document.querySelector("#game-title");
 const livesValue = document.querySelector("#lives-value");
 const scoreValue = document.querySelector("#score-value");
@@ -50,7 +59,6 @@ const levels = {
 };
 let selectedLevel = "1";
 let level2Unlocked = false;
-let levelCompleted = false;
 let lastProgressSecond = -1;
 const progressionStorageKey = "conduit-rheostat-level-2-unlocked";
 
@@ -61,8 +69,17 @@ if (
   !menuTitle ||
   !startButton ||
   !backButton ||
-  !retryButton ||
   !continueButton ||
+  !winScreen ||
+  !loseScreen ||
+  !winMessage ||
+  !loseMessage ||
+  !winSummary ||
+  !loseSummary ||
+  !winRestartButton ||
+  !loseRestartButton ||
+  !winMenuButton ||
+  !loseMenuButton ||
   !gameTitle ||
   !livesValue ||
   !scoreValue ||
@@ -307,6 +324,45 @@ function setProgressStatus(message) {
   progressStatus.hidden = !message;
 }
 
+function showOutcome(outcome, message, summary) {
+  const won = outcome === "win";
+  activeScreen.dataset.outcome = outcome;
+  winScreen.hidden = !won;
+  loseScreen.hidden = won;
+  if (won) {
+    winMessage.textContent = message;
+    winSummary.textContent = summary;
+    winRestartButton.focus();
+  } else {
+    loseMessage.textContent = message;
+    loseSummary.textContent = summary;
+    loseRestartButton.focus();
+  }
+}
+
+function returnToLevelSelect() {
+  runActive = false;
+  gameOver = false;
+  activeScreen.dataset.outcome = "";
+  winScreen.hidden = true;
+  loseScreen.hidden = true;
+  continueButton.hidden = true;
+  pressedKeys.clear();
+  collisionWarning.textContent = "";
+  collisionWarning.hidden = true;
+  collisionWarning.dataset.state = "";
+  activeScreen.hidden = true;
+  menuScreen.hidden = false;
+  footerMessage.textContent = "Hold the line. Survive the surge.";
+  footerStatus.textContent = "SELECT LEVEL";
+  menuTitle.focus();
+}
+
+function restartCurrentLevel() {
+  resetRun();
+  gameTitle.focus();
+}
+
 function startLevel(level) {
   const nextLevel = levels[level];
   if (!nextLevel) {
@@ -353,23 +409,13 @@ startButton.addEventListener("click", () => {
 });
 
 backButton.addEventListener("click", () => {
-  runActive = false;
-  continueButton.hidden = true;
-  pressedKeys.clear();
-  collisionWarning.textContent = "";
-  collisionWarning.hidden = true;
-  collisionWarning.dataset.state = "";
-  activeScreen.hidden = true;
-  menuScreen.hidden = false;
-  footerMessage.textContent = "Hold the line. Survive the surge.";
-  footerStatus.textContent = "SELECT LEVEL";
-  menuTitle.focus();
+  returnToLevelSelect();
 });
 
-retryButton.addEventListener("click", () => {
-  resetRun();
-  gameTitle.focus();
-});
+winRestartButton.addEventListener("click", restartCurrentLevel);
+loseRestartButton.addEventListener("click", restartCurrentLevel);
+winMenuButton.addEventListener("click", returnToLevelSelect);
+loseMenuButton.addEventListener("click", returnToLevelSelect);
 
 continueButton.addEventListener("click", () => {
   startLevel("2");
@@ -651,13 +697,13 @@ function resetRun() {
   kills = 0;
   elapsedTime = 0;
   lastProgressSecond = -1;
-  levelCompleted = false;
   spawnTimer = 0.65;
   fireTimer = 0;
   invulnerabilityTimer = 0;
   projectiles = [];
   hazards = [];
   hazardSequence = 0;
+  draggingRheostatId = null;
   pressedKeys.clear();
   playerMovementBlocked = false;
   playerInSpotlight = false;
@@ -667,8 +713,10 @@ function resetRun() {
   collisionWarning.textContent = "";
   collisionWarning.hidden = true;
   collisionWarning.dataset.state = "";
+  activeScreen.dataset.outcome = "";
+  winScreen.hidden = true;
+  loseScreen.hidden = true;
   continueButton.hidden = true;
-  retryButton.hidden = true;
   livesValue.textContent = `${lives} / 3`;
   scoreValue.textContent = String(score).padStart(5, "0");
   objectiveValue.textContent = `00:00 / ${formatDuration(currentLevel.survivalTarget)}`;
@@ -703,7 +751,6 @@ function completeLevel() {
 
   runActive = false;
   gameOver = true;
-  levelCompleted = true;
   pressedKeys.clear();
   collisionWarning.hidden = true;
   collisionWarning.dataset.state = "";
@@ -721,7 +768,6 @@ function completeLevel() {
     }
     updateLevelCards();
     continueButton.hidden = false;
-    retryButton.hidden = true;
     setRunFeedback(
       saved
         ? "Level 1 clear — Level 2 is unlocked and saved in this browser."
@@ -729,13 +775,24 @@ function completeLevel() {
       "correct",
     );
     footerStatus.textContent = "LEVEL 1 COMPLETE";
+    showOutcome(
+      "win",
+      saved
+        ? "You held the grid for 60 seconds. Level 2 is unlocked and saved in this browser."
+        : "You held the grid for 60 seconds. Level 2 is unlocked for this session.",
+      `FINAL SCORE ${String(score).padStart(5, "0")}  |  SURVIVED ${formatDuration(currentLevel.survivalTarget)}`,
+    );
     return;
   }
 
   continueButton.hidden = true;
-  retryButton.hidden = false;
   setRunFeedback("Level 2 clear — the substation is stable.", "correct");
   footerStatus.textContent = "LEVEL 2 COMPLETE";
+  showOutcome(
+    "win",
+    "You survived 90 seconds of overload. The substation is stable.",
+    `FINAL SCORE ${String(score).padStart(5, "0")}  |  SURVIVED ${formatDuration(currentLevel.survivalTarget)}`,
+  );
 }
 
 function takeDamage(message) {
@@ -755,8 +812,12 @@ function takeDamage(message) {
     collisionWarning.dataset.state = "";
     setRunFeedback(`Circuit breached — final score ${score}.`, "damage");
     continueButton.hidden = true;
-    retryButton.hidden = false;
     footerStatus.textContent = "CIRCUIT BREACHED";
+    showOutcome(
+      "lose",
+      `${currentLevel.title} failed before its ${formatDuration(currentLevel.survivalTarget)} survival target.`,
+      `FINAL SCORE ${String(score).padStart(5, "0")}  |  SURVIVED ${formatDuration(Math.floor(elapsedTime))}`,
+    );
     return;
   }
 
@@ -1404,21 +1465,6 @@ function drawRun(time) {
 
   hazards.forEach((hazard) => drawHazard(hazard, time));
   drawPlayer(time);
-
-  if (gameOver) {
-    const gradient = context.createLinearGradient(0, height * 0.38, 0, height * 0.62);
-    gradient.addColorStop(0, "rgba(6, 13, 17, 0)");
-    gradient.addColorStop(0.35, "rgba(6, 13, 17, 0.9)");
-    gradient.addColorStop(0.65, "rgba(6, 13, 17, 0.9)");
-    gradient.addColorStop(1, "rgba(6, 13, 17, 0)");
-    context.fillStyle = gradient;
-    context.fillRect(0, height * 0.35, width, height * 0.3);
-    context.fillStyle = levelCompleted ? "#9dffcf" : "#ff9278";
-    context.font = "600 18px monospace";
-    context.textAlign = "center";
-    context.fillText(levelCompleted ? "LEVEL COMPLETE" : "CIRCUIT BREACHED", width / 2, height / 2 + 6);
-    context.textAlign = "left";
-  }
 }
 
 function resizeCanvas() {

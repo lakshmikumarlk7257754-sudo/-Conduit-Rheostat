@@ -68,11 +68,34 @@
             </p>
             <p class="run-status" id="run-status" role="status" aria-live="polite">Protect the reactor. Stay sharp.</p>
             <div class="run-actions">
-              <button class="secondary-button" id="continue-button" type="button" hidden>Continue to Level 2</button>
-              <button class="secondary-button" id="retry-button" type="button" hidden>Retry</button>
               <button class="secondary-button" id="back-button" type="button">Back to level select</button>
             </div>
           </div>
+          <section class="outcome-screen outcome-win" id="win-screen" aria-labelledby="win-title" role="dialog" aria-modal="true" hidden>
+            <div class="outcome-card">
+              <p class="screen-eyebrow">Circuit stabilized</p>
+              <h2 id="win-title">Level complete</h2>
+              <p class="outcome-message" id="win-message"></p>
+              <p class="outcome-summary" id="win-summary"></p>
+              <div class="outcome-actions">
+                <button class="secondary-button outcome-restart" id="win-restart-button" type="button">Restart Level</button>
+                <button class="secondary-button" id="continue-button" type="button" hidden>Continue to Level 2</button>
+                <button class="secondary-button" id="win-menu-button" type="button">Level Select</button>
+              </div>
+            </div>
+          </section>
+          <section class="outcome-screen outcome-loss" id="lose-screen" aria-labelledby="lose-title" role="dialog" aria-modal="true" hidden>
+            <div class="outcome-card">
+              <p class="screen-eyebrow">Containment lost</p>
+              <h2 id="lose-title">Circuit breached</h2>
+              <p class="outcome-message" id="lose-message"></p>
+              <p class="outcome-summary" id="lose-summary"></p>
+              <div class="outcome-actions">
+                <button class="secondary-button outcome-restart" id="lose-restart-button" type="button">Restart Level</button>
+                <button class="secondary-button" id="lose-menu-button" type="button">Level Select</button>
+              </div>
+            </div>
+          </section>
           <p class="collision-warning" id="collision-warning" role="status" aria-live="polite" hidden></p>
         </section>
 
