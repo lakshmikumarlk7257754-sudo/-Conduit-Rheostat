@@ -9,6 +9,7 @@ if (!(canvas instanceof HTMLCanvasElement) || !context) {
 
 const menuScreen = document.querySelector("#menu-screen");
 const activeScreen = document.querySelector("#active-screen");
+const runPanel = document.querySelector(".run-panel");
 const menuTitle = document.querySelector("#menu-title");
 const startButton = document.querySelector("#start-button");
 const backButton = document.querySelector("#back-button");
@@ -37,6 +38,7 @@ let selectedLevel = "1";
 if (
   !menuScreen ||
   !activeScreen ||
+  !runPanel ||
   !menuTitle ||
   !startButton ||
   !backButton ||
@@ -82,6 +84,72 @@ const movementKeys = new Set([
   "KeyD",
   "Space",
 ]);
+
+function getMapLayout() {
+  const room = { left: 18, right: width - 18, bottom: height - 18 };
+  const panelBottom = activeScreen.hidden
+    ? 0
+    : runPanel.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top;
+  room.top = Math.min(height - 120, Math.max(height * 0.16, panelBottom + 18));
+
+  const sidePlatformWidth = Math.min(42, Math.max(20, width * 0.065));
+  const routeLeft = room.left + sidePlatformWidth + 18;
+  const routeRight = room.right - sidePlatformWidth - 18;
+  const routeHeight = room.bottom - room.top;
+  const conveyorWidth = Math.min(42, routeHeight * 0.22);
+  const rows = [
+    room.top + routeHeight * 0.22,
+    room.top + routeHeight * 0.5,
+    room.top + routeHeight * 0.78,
+  ];
+  const points = [
+    { x: routeLeft, y: rows[0] },
+    { x: routeRight, y: rows[0] },
+    { x: routeRight, y: rows[1] },
+    { x: routeLeft, y: rows[1] },
+    { x: routeLeft, y: rows[2] },
+    { x: routeRight, y: rows[2] },
+  ];
+  const pathLength = points.slice(1).reduce((length, point, index) => (
+    length + Math.hypot(point.x - points[index].x, point.y - points[index].y)
+  ), 0);
+
+  return {
+    room,
+    rows,
+    points,
+    pathLength,
+    conveyorWidth,
+    routeLeft,
+    routeRight,
+    sidePlatformWidth,
+    bounds: {
+      left: routeLeft + 10,
+      right: routeRight - 10,
+      top: Math.max(room.top + 15, rows[0] - 20),
+      bottom: Math.min(room.bottom - 15, rows[2] + 20),
+    },
+  };
+}
+
+function getRoutePosition(distance, layout) {
+  let remainingDistance = distance;
+  for (let index = 1; index < layout.points.length; index += 1) {
+    const start = layout.points[index - 1];
+    const end = layout.points[index];
+    const segmentLength = Math.hypot(end.x - start.x, end.y - start.y);
+    if (remainingDistance <= segmentLength) {
+      const progress = remainingDistance / segmentLength;
+      return {
+        x: start.x + (end.x - start.x) * progress,
+        y: start.y + (end.y - start.y) * progress,
+      };
+    }
+    remainingDistance -= segmentLength;
+  }
+
+  return layout.points[layout.points.length - 1];
+}
 
 levelCards.forEach((card) => {
   card.addEventListener("click", () => {
@@ -165,7 +233,13 @@ function resetRun() {
   projectiles = [];
   hazards = [];
   pressedKeys.clear();
-  player = { x: width / 2, y: height - 54 };
+  const layout = getMapLayout();
+  player = {
+    x: (layout.routeLeft + layout.routeRight) / 2,
+    y: layout.rows[2] + 16,
+    facingX: 0,
+    facingY: -1,
+  };
   gameOver = false;
   runActive = true;
   lastFrameTime = 0;
@@ -198,7 +272,7 @@ function takeDamage(message) {
   runStatus.textContent = `${message} ${lives} ${lives === 1 ? "life" : "lives"} remaining.`;
 }
 
-function updateRun(deltaTime) {
+function updateRun(deltaTime, layout) {
   if (!runActive) {
     return;
   }
@@ -217,30 +291,47 @@ function updateRun(deltaTime) {
 
   if (moveX !== 0 || moveY !== 0) {
     const magnitude = Math.hypot(moveX, moveY);
-    player.x += (moveX / magnitude) * 245 * deltaTime;
-    player.y += (moveY / magnitude) * 245 * deltaTime;
+    player.facingX = moveX / magnitude;
+    player.facingY = moveY / magnitude;
+    player.x += player.facingX * 245 * deltaTime;
+    player.y += player.facingY * 245 * deltaTime;
   }
-  player.x = Math.max(24, Math.min(width - 24, player.x));
-  player.y = Math.max(48, Math.min(height - 28, player.y));
+  player.x = Math.max(layout.bounds.left, Math.min(layout.bounds.right, player.x));
+  player.y = Math.max(layout.bounds.top, Math.min(layout.bounds.bottom, player.y));
 
   fireTimer -= deltaTime;
   if (pressedKeys.has("Space") && fireTimer <= 0) {
-    projectiles.push({ x: player.x, y: player.y - 13, radius: 3, speed: 410 });
+    projectiles.push({
+      x: player.x + player.facingX * 13,
+      y: player.y + player.facingY * 13,
+      directionX: player.facingX,
+      directionY: player.facingY,
+      radius: 3,
+      speed: 410,
+    });
     fireTimer = 0.22;
   }
 
   projectiles = projectiles.filter((projectile) => {
-    projectile.y -= projectile.speed * deltaTime;
-    return projectile.y + projectile.radius > 20;
+    projectile.x += projectile.directionX * projectile.speed * deltaTime;
+    projectile.y += projectile.directionY * projectile.speed * deltaTime;
+    return (
+      projectile.x + projectile.radius > layout.room.left &&
+      projectile.x - projectile.radius < layout.room.right &&
+      projectile.y + projectile.radius > layout.room.top &&
+      projectile.y - projectile.radius < layout.room.bottom
+    );
   });
 
   spawnTimer -= deltaTime;
   if (spawnTimer <= 0) {
     const difficultyRamp = Math.min(0.35, elapsedTime * 0.003);
     const radius = 8 + Math.random() * 4 + (selectedLevel === "2" ? 2 : 0);
+    const position = getRoutePosition(0, layout);
     hazards.push({
-      x: 28 + radius + Math.random() * Math.max(1, width - 56 - radius * 2),
-      y: 34,
+      x: position.x,
+      y: position.y,
+      distance: 0,
       radius,
       speed: currentLevel.hazardSpeed + Math.min(50, elapsedTime * 1.5),
       phase: Math.random() * Math.PI * 2,
@@ -249,8 +340,10 @@ function updateRun(deltaTime) {
   }
 
   for (const hazard of hazards) {
-    hazard.y += hazard.speed * deltaTime;
-    hazard.x += Math.sin(elapsedTime * 1.7 + hazard.phase) * 13 * deltaTime;
+    hazard.distance += hazard.speed * deltaTime;
+    const position = getRoutePosition(hazard.distance, layout);
+    hazard.x = position.x;
+    hazard.y = position.y;
   }
 
   for (let hazardIndex = hazards.length - 1; hazardIndex >= 0; hazardIndex -= 1) {
@@ -274,7 +367,7 @@ function updateRun(deltaTime) {
       continue;
     }
 
-    if (hazard.y - hazard.radius > height) {
+    if (hazard.distance >= layout.pathLength) {
       hazards.splice(hazardIndex, 1);
       takeDamage("A surge got through.");
     }
@@ -306,14 +399,17 @@ function drawPlayer(time) {
     return;
   }
 
+  context.save();
+  context.translate(player.x, player.y);
+  context.rotate(Math.atan2(player.facingY, player.facingX) + Math.PI / 2);
   const enginePulse = 4 + Math.sin(time * 20) * 1.5;
   context.fillStyle = "#53e8c2";
   context.shadowColor = "#56ffd4";
   context.shadowBlur = 14;
   context.beginPath();
-  context.moveTo(player.x - 4, player.y + 9);
-  context.lineTo(player.x, player.y + 9 + enginePulse);
-  context.lineTo(player.x + 4, player.y + 9);
+  context.moveTo(-4, 9);
+  context.lineTo(0, 9 + enginePulse);
+  context.lineTo(4, 9);
   context.closePath();
   context.fill();
 
@@ -329,14 +425,19 @@ function drawPlayer(time) {
   context.strokeStyle = "#e2fff6";
   context.lineWidth = 1;
   context.stroke();
+  context.restore();
 }
 
 function drawRun(time) {
   projectiles.forEach((projectile) => {
-    context.fillStyle = "#cafff0";
+    context.strokeStyle = "#cafff0";
     context.shadowColor = "#58ffd5";
     context.shadowBlur = 12;
-    context.fillRect(projectile.x - 1.5, projectile.y - 7, 3, 14);
+    context.lineWidth = 3;
+    context.beginPath();
+    context.moveTo(projectile.x - projectile.directionX * 7, projectile.y - projectile.directionY * 7);
+    context.lineTo(projectile.x + projectile.directionX * 7, projectile.y + projectile.directionY * 7);
+    context.stroke();
     context.shadowBlur = 0;
   });
 
@@ -367,211 +468,235 @@ function resizeCanvas() {
   canvas.width = Math.round(width * pixelRatio);
   canvas.height = Math.round(height * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  player.x = Math.max(24, Math.min(width - 24, player.x));
-  player.y = Math.max(48, Math.min(height - 28, player.y));
+  if (runActive || gameOver) {
+    const layout = getMapLayout();
+    const { bounds: playBounds } = layout;
+    player.x = Math.max(playBounds.left, Math.min(playBounds.right, player.x));
+    player.y = Math.max(playBounds.top, Math.min(playBounds.bottom, player.y));
+    hazards.forEach((hazard) => {
+      const position = getRoutePosition(hazard.distance, layout);
+      hazard.x = position.x;
+      hazard.y = position.y;
+    });
+    projectiles = projectiles.filter((projectile) => (
+      projectile.x + projectile.radius > layout.room.left &&
+      projectile.x - projectile.radius < layout.room.right &&
+      projectile.y + projectile.radius > layout.room.top &&
+      projectile.y - projectile.radius < layout.room.bottom
+    ));
+  }
 }
 
 function drawBeam(x, y, beamWidth, beamHeight) {
   const metal = context.createLinearGradient(0, y, 0, y + beamHeight);
-  metal.addColorStop(0, "#394a4f");
-  metal.addColorStop(0.22, "#1d2b30");
-  metal.addColorStop(0.72, "#111c21");
-  metal.addColorStop(1, "#405156");
+  metal.addColorStop(0, "#637174");
+  metal.addColorStop(0.18, "#334146");
+  metal.addColorStop(0.72, "#1a2529");
+  metal.addColorStop(1, "#748184");
   context.fillStyle = metal;
   context.fillRect(x, y, beamWidth, beamHeight);
-  context.strokeStyle = "rgba(151, 177, 178, 0.2)";
+  context.strokeStyle = "rgba(187, 203, 199, 0.28)";
   context.lineWidth = 1;
   context.strokeRect(x + 0.5, y + 0.5, beamWidth - 1, beamHeight - 1);
 
-  for (let boltX = x + 12; boltX < x + beamWidth - 8; boltX += 92) {
-    context.fillStyle = "#718084";
-    context.fillRect(boltX, y + beamHeight / 2 - 1, 3, 3);
-    context.fillStyle = "#18252a";
-    context.fillRect(boltX + 1, y + beamHeight / 2, 1, 1);
+  for (let boltX = x + 10; boltX < x + beamWidth - 7; boltX += 38) {
+    context.fillStyle = "#98a6a3";
+    context.beginPath();
+    context.arc(boltX, y + beamHeight / 2, 1.8, 0, Math.PI * 2);
+    context.fill();
+    context.fillStyle = "#202d30";
+    context.fillRect(boltX - 0.5, y + beamHeight / 2 - 0.5, 1, 1);
   }
 }
 
 function drawPanel(x, y, panelWidth, panelHeight, time, label) {
   const metal = context.createLinearGradient(x, y, x + panelWidth, y + panelHeight);
-  metal.addColorStop(0, "#25363b");
-  metal.addColorStop(0.18, "#17252a");
-  metal.addColorStop(1, "#0b151a");
+  metal.addColorStop(0, "#718084");
+  metal.addColorStop(0.18, "#344247");
+  metal.addColorStop(1, "#1b272b");
+  context.fillStyle = "rgba(0, 0, 0, 0.42)";
+  context.fillRect(x + 2, y + 3, panelWidth, panelHeight);
   context.fillStyle = metal;
   context.fillRect(x, y, panelWidth, panelHeight);
-  context.strokeStyle = "#53656a";
+  context.strokeStyle = "#97a3a1";
   context.lineWidth = 1;
   context.strokeRect(x + 0.5, y + 0.5, panelWidth - 1, panelHeight - 1);
-  context.strokeStyle = "rgba(150, 176, 178, 0.16)";
-  context.strokeRect(x + 4.5, y + 4.5, panelWidth - 9, panelHeight - 9);
 
-  context.fillStyle = "#aababc";
-  context.font = "7px monospace";
+  context.fillStyle = "#152125";
+  context.fillRect(x + 4, y + 5, panelWidth - 8, 17);
+  context.fillStyle = "#c3d0cc";
+  context.font = "6px monospace";
   context.textAlign = "left";
-  context.fillText(label, x + 9, y + 17);
-  context.fillStyle = "rgba(121, 144, 148, 0.4)";
-  context.fillRect(x + 9, y + 23, panelWidth - 18, 1);
-
-  const indicatorAlpha = 0.5 + Math.sin(time * 2.2) * 0.3;
-  context.fillStyle = `rgba(94, 231, 190, ${indicatorAlpha})`;
+  context.fillText(label, x + 6, y + 15, panelWidth - 12);
+  context.fillStyle = "rgba(97, 226, 190, 0.75)";
   context.shadowColor = "#56e1bb";
-  context.shadowBlur = 8;
+  context.shadowBlur = 7;
   context.beginPath();
-  context.arc(x + panelWidth - 12, y + 14, 2, 0, Math.PI * 2);
+  context.arc(x + panelWidth - 7, y + 10, 1.5 + (Math.sin(time * 2.2) + 1) * 0.35, 0, Math.PI * 2);
   context.fill();
   context.shadowBlur = 0;
 
-  const meterX = x + 10;
-  const meterY = y + 34;
-  const meterWidth = Math.max(8, panelWidth * 0.34);
-  context.fillStyle = "#101a1e";
-  context.fillRect(meterX, meterY, meterWidth, panelHeight - 48);
-  for (let meter = 0; meter < 5; meter += 1) {
-    const segmentY = meterY + 8 + meter * 13;
-    context.fillStyle = meter < 3 ? "rgba(91, 216, 181, 0.72)" : "rgba(88, 111, 115, 0.55)";
-    context.fillRect(meterX + 3, segmentY, meterWidth - 6, 5);
+  context.fillStyle = "#111b1f";
+  context.fillRect(x + 4, y + 27, panelWidth - 8, panelHeight - 32);
+  for (let ventY = y + 31; ventY < y + panelHeight - 7; ventY += 6) {
+    context.fillStyle = "rgba(146, 167, 162, 0.42)";
+    context.fillRect(x + 7, ventY, panelWidth - 14, 1);
   }
 
-  const traceX = x + meterWidth + 18;
-  const traceWidth = Math.max(6, panelWidth - meterWidth - 29);
-  for (let trace = 0; trace < 4; trace += 1) {
-    const traceY = meterY + 5 + trace * 19;
-    context.fillStyle = "rgba(115, 143, 147, 0.3)";
-    context.fillRect(traceX, traceY, traceWidth, 2);
-    context.fillStyle = trace === 1 ? "rgba(227, 174, 97, 0.7)" : "rgba(110, 209, 181, 0.55)";
-    context.fillRect(traceX, traceY + 5, traceWidth * (0.42 + trace * 0.1), 2);
-  }
-
-  for (const boltY of [y + 7, y + panelHeight - 9]) {
-    context.fillStyle = "#849396";
-    context.fillRect(x + 6, boltY, 2, 2);
-    context.fillRect(x + panelWidth - 8, boltY, 2, 2);
+  for (let boltY = y + 6; boltY < y + panelHeight - 4; boltY += panelHeight - 10) {
+    context.fillStyle = "#bbc5c0";
+    context.fillRect(x + 2, boltY, 2, 2);
+    context.fillRect(x + panelWidth - 4, boltY, 2, 2);
   }
 }
 
-function drawConduit(startX, endX, y, time, phase) {
-  context.lineCap = "round";
-  context.beginPath();
-  context.moveTo(startX, y);
-  context.lineTo(endX, y);
-  context.strokeStyle = "#101b20";
-  context.lineWidth = 15;
-  context.stroke();
+function drawMapFloor(layout, time) {
+  const { room, bounds } = layout;
+  const background = context.createLinearGradient(room.left, room.top, room.right, room.bottom);
+  background.addColorStop(0, "#293539");
+  background.addColorStop(0.48, "#1a2529");
+  background.addColorStop(1, "#111a1e");
+  context.fillStyle = background;
+  context.fillRect(room.left, room.top, room.right - room.left, room.bottom - room.top);
 
-  context.strokeStyle = "#405459";
-  context.lineWidth = 10;
-  context.stroke();
-  context.strokeStyle = "#19272c";
-  context.lineWidth = 6;
-  context.stroke();
+  const tileSize = 32;
+  for (let tileY = room.top + 9; tileY < room.bottom - 9; tileY += tileSize) {
+    for (let tileX = room.left + 9; tileX < room.right - 9; tileX += tileSize) {
+      const isEvenTile = (Math.floor(tileX / tileSize) + Math.floor(tileY / tileSize)) % 2 === 0;
+      context.fillStyle = isEvenTile ? "rgba(135, 151, 147, 0.055)" : "rgba(3, 9, 12, 0.1)";
+      context.fillRect(tileX, tileY, tileSize - 1, tileSize - 1);
+      context.strokeStyle = "rgba(176, 191, 185, 0.08)";
+      context.lineWidth = 1;
+      context.strokeRect(tileX + 0.5, tileY + 0.5, tileSize - 2, tileSize - 2);
 
-  context.beginPath();
-  context.moveTo(startX, y - 1);
-  context.lineTo(endX, y - 1);
-  context.strokeStyle = "rgba(176, 197, 193, 0.24)";
+      if (tileX + tileSize < bounds.left || tileX > bounds.right) {
+        context.fillStyle = "rgba(190, 202, 193, 0.3)";
+        context.fillRect(tileX + tileSize - 4, tileY + 4, 1.5, 1.5);
+        context.fillRect(tileX + 4, tileY + tileSize - 5, 1.5, 1.5);
+      }
+    }
+  }
+
+  context.fillStyle = "rgba(61, 130, 107, 0.09)";
+  context.fillRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+  context.strokeStyle = "rgba(92, 221, 178, 0.48)";
   context.lineWidth = 1;
+  context.setLineDash([4, 8]);
+  context.strokeRect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top);
+  context.setLineDash([]);
+
+  const wallWidth = 8;
+  drawBeam(room.left, room.top, room.right - room.left, wallWidth);
+  drawBeam(room.left, room.bottom - wallWidth, room.right - room.left, wallWidth);
+  const wall = context.createLinearGradient(room.left, 0, room.left + wallWidth, 0);
+  wall.addColorStop(0, "#172226");
+  wall.addColorStop(0.48, "#788386");
+  wall.addColorStop(1, "#293539");
+  context.fillStyle = wall;
+  context.fillRect(room.left, room.top + wallWidth, wallWidth, room.bottom - room.top - wallWidth * 2);
+  context.fillRect(room.right - wallWidth, room.top + wallWidth, wallWidth, room.bottom - room.top - wallWidth * 2);
+
+  const platformHeight = Math.min(84, (layout.rows[1] - layout.rows[0]) * 0.68);
+  const platformY = layout.rows[1] - platformHeight / 2;
+  drawPanel(room.left + 4, platformY, layout.sidePlatformWidth, platformHeight, time, "REL A");
+  drawPanel(room.right - layout.sidePlatformWidth - 4, platformY, layout.sidePlatformWidth, platformHeight, time, "REL B");
+
+  context.fillStyle = "rgba(192, 211, 202, 0.65)";
+  context.font = "6px monospace";
+  context.textAlign = "center";
+  context.fillText("RELAY TRENCH / WALKWAY", width / 2, (layout.rows[0] + layout.rows[1]) / 2);
+  context.textAlign = "left";
+}
+
+function drawRelayConveyor(layout, time) {
+  const traceRoute = () => {
+    context.beginPath();
+    context.moveTo(layout.points[0].x, layout.points[0].y);
+    for (let index = 1; index < layout.points.length; index += 1) {
+      context.lineTo(layout.points[index].x, layout.points[index].y);
+    }
+  };
+
+  context.lineCap = "round";
+  context.lineJoin = "round";
+  traceRoute();
+  context.strokeStyle = "#101719";
+  context.lineWidth = layout.conveyorWidth;
+  context.stroke();
+  context.strokeStyle = "#788487";
+  context.lineWidth = layout.conveyorWidth - 4;
+  context.stroke();
+  context.strokeStyle = "#303c3e";
+  context.lineWidth = layout.conveyorWidth * 0.76;
+  context.stroke();
+  context.strokeStyle = "#182326";
+  context.lineWidth = layout.conveyorWidth * 0.56;
   context.stroke();
 
-  context.beginPath();
-  context.moveTo(startX, y);
-  context.lineTo(endX, y);
-  context.strokeStyle = "rgba(72, 229, 194, 0.68)";
-  context.lineWidth = 2;
+  traceRoute();
+  context.strokeStyle = "rgba(78, 211, 173, 0.38)";
+  context.lineWidth = 1.5;
   context.shadowColor = "#48e5c2";
-  context.shadowBlur = 9;
+  context.shadowBlur = 6;
   context.stroke();
   context.shadowBlur = 0;
 
-  context.beginPath();
-  context.moveTo(startX, y);
-  context.lineTo(endX, y);
-  context.strokeStyle = "rgba(198, 255, 237, 0.7)";
-  context.lineWidth = 1;
+  traceRoute();
+  context.strokeStyle = "rgba(177, 255, 224, 0.78)";
+  context.lineWidth = 2;
   context.setLineDash([2, 16]);
-  context.lineDashOffset = -time * 34 - phase * 20;
+  context.lineDashOffset = -time * 30;
   context.stroke();
   context.setLineDash([]);
   context.lineDashOffset = 0;
 
-  const distance = endX - startX;
-  for (let spark = 0; spark < 2; spark += 1) {
-    const progress = (time * 0.22 + phase + spark * 0.5) % 1;
-    context.fillStyle = "#c0ffef";
-    context.shadowColor = "#5effd2";
-    context.shadowBlur = 10;
-    context.beginPath();
-    context.arc(startX + distance * progress, y, 2, 0, Math.PI * 2);
-    context.fill();
-  }
-  context.shadowBlur = 0;
+  layout.points.slice(1).forEach((point, index) => {
+    const start = layout.points[index];
+    const dx = point.x - start.x;
+    const dy = point.y - start.y;
+    const segmentLength = Math.hypot(dx, dy);
+    const normalX = -dy / segmentLength;
+    const normalY = dx / segmentLength;
+    let roller = 0;
+
+    for (let distance = 11; distance < segmentLength - 7; distance += 19) {
+      const centerX = start.x + (dx / segmentLength) * distance;
+      const centerY = start.y + (dy / segmentLength) * distance;
+      context.beginPath();
+      const rollerWidth = layout.conveyorWidth * 0.3;
+      context.moveTo(centerX - normalX * rollerWidth, centerY - normalY * rollerWidth);
+      context.lineTo(centerX + normalX * rollerWidth, centerY + normalY * rollerWidth);
+      context.strokeStyle = roller % 4 === 0 ? "rgba(200, 165, 92, 0.86)" : "rgba(139, 158, 153, 0.68)";
+      context.lineWidth = roller % 4 === 0 ? 2 : 1;
+      context.stroke();
+      roller += 1;
+    }
+  });
+
+  layout.points.forEach((point, index) => {
+    drawRelayJunction(point.x, point.y, index === 0 || index === layout.points.length - 1 ? 7 : 5, time);
+  });
 }
 
-function drawReactor(centerX, centerY, radius, time) {
-  const pulse = 0.5 + Math.sin(time * 1.6) * 0.12;
-  const glow = context.createRadialGradient(centerX, centerY, 8, centerX, centerY, radius * 2.5);
-  glow.addColorStop(0, `rgba(68, 221, 185, ${pulse * 0.19})`);
-  glow.addColorStop(1, "rgba(68, 221, 185, 0)");
+function drawRelayJunction(x, y, radius, time) {
+  const pulse = 0.7 + Math.sin(time * 2.5) * 0.2;
+  const glow = context.createRadialGradient(x, y, 1, x, y, radius * 3);
+  glow.addColorStop(0, `rgba(122, 255, 210, ${pulse})`);
+  glow.addColorStop(1, "rgba(69, 215, 175, 0)");
   context.fillStyle = glow;
-  context.fillRect(centerX - radius * 2.5, centerY - radius * 2.5, radius * 5, radius * 5);
-
   context.beginPath();
-  context.moveTo(centerX - radius * 0.65, centerY - radius * 0.84);
-  context.lineTo(centerX + radius * 0.65, centerY - radius * 0.84);
-  context.lineTo(centerX + radius, centerY - radius * 0.35);
-  context.lineTo(centerX + radius, centerY + radius * 0.35);
-  context.lineTo(centerX + radius * 0.65, centerY + radius * 0.84);
-  context.lineTo(centerX - radius * 0.65, centerY + radius * 0.84);
-  context.lineTo(centerX - radius, centerY + radius * 0.35);
-  context.lineTo(centerX - radius, centerY - radius * 0.35);
-  context.closePath();
-  const housing = context.createLinearGradient(centerX - radius, centerY - radius, centerX + radius, centerY + radius);
-  housing.addColorStop(0, "#526368");
-  housing.addColorStop(0.25, "#1d2b30");
-  housing.addColorStop(0.75, "#101b20");
-  housing.addColorStop(1, "#435459");
-  context.fillStyle = housing;
+  context.arc(x, y, radius * 3, 0, Math.PI * 2);
   context.fill();
-  context.strokeStyle = "#78898a";
+  context.fillStyle = "#263538";
+  context.strokeStyle = "#a0b3ad";
   context.lineWidth = 1;
-  context.stroke();
-
-  context.strokeStyle = "rgba(151, 177, 178, 0.32)";
   context.beginPath();
-  context.arc(centerX, centerY, radius * 0.73, 0, Math.PI * 2);
-  context.stroke();
-  context.strokeStyle = "rgba(90, 225, 192, 0.36)";
-  context.lineWidth = 2;
-  context.beginPath();
-  context.arc(centerX, centerY, radius * 0.61, time * 0.35, time * 0.35 + Math.PI * 1.35);
-  context.stroke();
-
-  for (let tick = 0; tick < 24; tick += 1) {
-    const angle = (tick / 24) * Math.PI * 2;
-    const innerRadius = radius * (tick % 3 === 0 ? 0.77 : 0.8);
-    const outerRadius = radius * 0.86;
-    context.beginPath();
-    context.moveTo(centerX + Math.cos(angle) * innerRadius, centerY + Math.sin(angle) * innerRadius);
-    context.lineTo(centerX + Math.cos(angle) * outerRadius, centerY + Math.sin(angle) * outerRadius);
-    context.strokeStyle = tick % 3 === 0 ? "rgba(154, 186, 183, 0.72)" : "rgba(123, 148, 149, 0.35)";
-    context.lineWidth = tick % 3 === 0 ? 1.5 : 1;
-    context.stroke();
-  }
-
-  const core = context.createRadialGradient(centerX - 4, centerY - 5, 1, centerX, centerY, radius * 0.48);
-  core.addColorStop(0, "#d5fff1");
-  core.addColorStop(0.2, "#70edca");
-  core.addColorStop(0.52, "rgba(48, 188, 160, 0.6)");
-  core.addColorStop(1, "rgba(31, 95, 88, 0)");
-  context.fillStyle = core;
-  context.shadowColor = "#50e5bd";
-  context.shadowBlur = 18;
-  context.beginPath();
-  context.arc(centerX, centerY, radius * 0.46, 0, Math.PI * 2);
+  context.arc(x, y, radius, 0, Math.PI * 2);
   context.fill();
-  context.shadowBlur = 0;
-
-  context.fillStyle = "#e5fff7";
+  context.stroke();
+  context.fillStyle = "#ddfff2";
   context.beginPath();
-  context.arc(centerX, centerY, 2.5 + pulse, 0, Math.PI * 2);
+  context.arc(x, y, Math.max(1.5, radius * 0.28), 0, Math.PI * 2);
   context.fill();
 }
 
@@ -579,90 +704,12 @@ function render(timestamp) {
   const time = timestamp / 1000;
   const deltaTime = lastFrameTime === 0 ? 0 : Math.min((timestamp - lastFrameTime) / 1000, 0.05);
   lastFrameTime = timestamp;
-  updateRun(deltaTime);
+  const layout = getMapLayout();
+  updateRun(deltaTime, layout);
   context.clearRect(0, 0, width, height);
 
-  const background = context.createLinearGradient(0, 0, width, height);
-  background.addColorStop(0, "#111e24");
-  background.addColorStop(0.5, "#0b151a");
-  background.addColorStop(1, "#080f14");
-  context.fillStyle = background;
-  context.fillRect(0, 0, width, height);
-
-  const centerX = width / 2;
-  const centerY = height / 2;
-  const vignette = context.createRadialGradient(centerX, centerY, height * 0.12, centerX, centerY, Math.max(width, height) * 0.72);
-  vignette.addColorStop(0, "rgba(17, 48, 49, 0.12)");
-  vignette.addColorStop(1, "rgba(0, 0, 0, 0.38)");
-  context.fillStyle = vignette;
-  context.fillRect(0, 0, width, height);
-
-  context.strokeStyle = "rgba(105, 160, 165, 0.045)";
-  context.lineWidth = 1;
-  const gridSize = 36;
-  for (let x = 0; x <= width; x += gridSize) {
-    context.beginPath();
-    context.moveTo(x, 0);
-    context.lineTo(x, height);
-    context.stroke();
-  }
-  for (let y = 0; y <= height; y += gridSize) {
-    context.beginPath();
-    context.moveTo(0, y);
-    context.lineTo(width, y);
-    context.stroke();
-  }
-
-  const railX = 22;
-  const railWidth = width - railX * 2;
-  const beamHeight = Math.max(8, Math.min(14, height * 0.035));
-  const topBeamY = 20;
-  const bottomBeamY = height - beamHeight - 20;
-  drawBeam(railX, topBeamY, railWidth, beamHeight);
-  drawBeam(railX, bottomBeamY, railWidth, beamHeight);
-
-  const sideRailWidth = 9;
-  const sideRailHeight = bottomBeamY - topBeamY - beamHeight;
-  const sideRail = context.createLinearGradient(railX, 0, railX + sideRailWidth, 0);
-  sideRail.addColorStop(0, "#111d22");
-  sideRail.addColorStop(0.5, "#35464b");
-  sideRail.addColorStop(1, "#131f24");
-  context.fillStyle = sideRail;
-  context.fillRect(railX, topBeamY + beamHeight, sideRailWidth, sideRailHeight);
-  context.fillRect(width - railX - sideRailWidth, topBeamY + beamHeight, sideRailWidth, sideRailHeight);
-
-  const panelWidth = Math.min(138, Math.max(56, width * 0.13));
-  const panelHeight = Math.min(148, height * 0.42);
-  const panelY = centerY - panelHeight / 2;
-  const panelInset = 32;
-  const leftPanelX = panelInset;
-  const rightPanelX = width - panelInset - panelWidth;
-  const reactorRadius = Math.min(58, height * 0.14);
-  const reactorGap = reactorRadius * 1.06;
-  const leftReactorEdge = centerX - reactorGap;
-  const rightReactorEdge = centerX + reactorGap;
-
-  drawPanel(leftPanelX, panelY, panelWidth, panelHeight, time, "BUS A / 01");
-  drawPanel(rightPanelX, panelY, panelWidth, panelHeight, time, "BUS B / 02");
-
-  const conduitOffsets = [-40, 0, 40];
-  conduitOffsets.forEach((offset, index) => {
-    const y = centerY + offset;
-    const phase = index * 0.17;
-    drawConduit(leftPanelX + panelWidth, rightPanelX - panelWidth * 0.52, y, time, phase);
-    drawConduit(rightPanelX, leftPanelX + panelWidth + panelWidth * 0.52, y, time, phase + 0.32);
-  });
-
-  context.strokeStyle = "rgba(133, 159, 160, 0.2)";
-  context.lineWidth = 1;
-  context.beginPath();
-  context.moveTo(centerX, topBeamY + beamHeight);
-  context.lineTo(centerX, centerY - reactorRadius);
-  context.moveTo(centerX, centerY + reactorRadius);
-  context.lineTo(centerX, bottomBeamY);
-  context.stroke();
-
-  drawReactor(centerX, centerY, reactorRadius, time);
+  drawMapFloor(layout, time);
+  drawRelayConveyor(layout, time);
 
   if (runActive || gameOver) {
     drawRun(time);
