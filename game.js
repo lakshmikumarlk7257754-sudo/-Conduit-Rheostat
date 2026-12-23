@@ -58,6 +58,8 @@ let width = 0;
 let height = 0;
 let pixelRatio = 1;
 let player = { x: 0, y: 0 };
+let components = [];
+let componentLayoutKey = "";
 let projectiles = [];
 let hazards = [];
 let pressedKeys = new Set();
@@ -92,7 +94,7 @@ function getMapLayout() {
     : runPanel.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top;
   room.top = Math.min(height - 120, Math.max(height * 0.16, panelBottom + 18));
 
-  const sidePlatformWidth = Math.min(42, Math.max(20, width * 0.065));
+  const sidePlatformWidth = Math.min(48, Math.max(30, width * 0.065));
   const routeLeft = room.left + sidePlatformWidth + 18;
   const routeRight = room.right - sidePlatformWidth - 18;
   const routeHeight = room.bottom - room.top;
@@ -194,14 +196,20 @@ retryButton.addEventListener("click", () => {
 });
 
 window.addEventListener("keydown", (event) => {
-  if (runActive && movementKeys.has(event.code)) {
-    if (
-      event.target instanceof HTMLElement &&
-      event.target.closest("button, input, select, textarea, [contenteditable='true']")
-    ) {
-      return;
-    }
+  if (
+    !runActive ||
+    (event.target instanceof HTMLElement &&
+      event.target.closest("button, input, select, textarea, [contenteditable='true']"))
+  ) {
+    return;
+  }
 
+  if (event.code === "KeyE") {
+    event.preventDefault();
+    if (!event.repeat) {
+      tuneNearestRheostat();
+    }
+  } else if (movementKeys.has(event.code)) {
     event.preventDefault();
     pressedKeys.add(event.code);
   }
@@ -233,7 +241,15 @@ function resetRun() {
   projectiles = [];
   hazards = [];
   pressedKeys.clear();
+  retryButton.hidden = true;
+  livesValue.textContent = `${lives} / 3`;
+  scoreValue.textContent = String(score).padStart(5, "0");
+  runStatus.textContent = "Protect the reactor. Stay sharp.";
+  footerStatus.textContent = "RUN ACTIVE";
+  components = [];
+  componentLayoutKey = "";
   const layout = getMapLayout();
+  ensureComponents(layout);
   player = {
     x: (layout.routeLeft + layout.routeRight) / 2,
     y: layout.rows[2] + 16,
@@ -243,11 +259,6 @@ function resetRun() {
   gameOver = false;
   runActive = true;
   lastFrameTime = 0;
-  retryButton.hidden = true;
-  livesValue.textContent = `${lives} / 3`;
-  scoreValue.textContent = String(score).padStart(5, "0");
-  runStatus.textContent = "Protect the reactor. Stay sharp.";
-  footerStatus.textContent = "RUN ACTIVE";
 }
 
 function takeDamage(message) {
@@ -270,6 +281,33 @@ function takeDamage(message) {
   }
 
   runStatus.textContent = `${message} ${lives} ${lives === 1 ? "life" : "lives"} remaining.`;
+}
+
+function tuneNearestRheostat() {
+  let nearest = null;
+  let nearestDistance = Infinity;
+  components.forEach((component) => {
+    if (component instanceof RheostatAssembly) {
+      const distance = Math.hypot(player.x - component.x, player.y - component.y);
+      if (distance < nearestDistance) {
+        nearest = component;
+        nearestDistance = distance;
+      }
+    }
+  });
+
+  if (!nearest || nearestDistance > nearest.interactionRadius) {
+    runStatus.textContent = "Move closer to a rheostat to adjust resistance.";
+    return;
+  }
+
+  nearest.adjust();
+  const linkedZone = components.find((component) => (
+    component instanceof HazardZone && component.rheostatId === nearest.id
+  ));
+  runStatus.textContent = linkedZone?.isCalibrated(components)
+    ? `${nearest.id} calibrated — ${linkedZone.id} is safe.`
+    : `${nearest.id} set to ${nearest.resistance}/5 — tune to ${linkedZone?.requiredResistance}/5 to stabilize ${linkedZone?.id}.`;
 }
 
 function updateRun(deltaTime, layout) {
@@ -298,6 +336,16 @@ function updateRun(deltaTime, layout) {
   }
   player.x = Math.max(layout.bounds.left, Math.min(layout.bounds.right, player.x));
   player.y = Math.max(layout.bounds.top, Math.min(layout.bounds.bottom, player.y));
+
+  for (const zone of components.filter((component) => component instanceof HazardZone)) {
+    if (zone.contains(player, elapsedTime, components)) {
+      takeDamage(`${zone.id} is live.`);
+      break;
+    }
+  }
+  if (!runActive) {
+    return;
+  }
 
   fireTimer -= deltaTime;
   if (pressedKeys.has("Space") && fireTimer <= 0) {
@@ -596,11 +644,6 @@ function drawMapFloor(layout, time) {
   context.fillRect(room.left, room.top + wallWidth, wallWidth, room.bottom - room.top - wallWidth * 2);
   context.fillRect(room.right - wallWidth, room.top + wallWidth, wallWidth, room.bottom - room.top - wallWidth * 2);
 
-  const platformHeight = Math.min(84, (layout.rows[1] - layout.rows[0]) * 0.68);
-  const platformY = layout.rows[1] - platformHeight / 2;
-  drawPanel(room.left + 4, platformY, layout.sidePlatformWidth, platformHeight, time, "REL A");
-  drawPanel(room.right - layout.sidePlatformWidth - 4, platformY, layout.sidePlatformWidth, platformHeight, time, "REL B");
-
   context.fillStyle = "rgba(192, 211, 202, 0.65)";
   context.font = "6px monospace";
   context.textAlign = "center";
@@ -632,23 +675,6 @@ function drawRelayConveyor(layout, time) {
   context.strokeStyle = "#182326";
   context.lineWidth = layout.conveyorWidth * 0.56;
   context.stroke();
-
-  traceRoute();
-  context.strokeStyle = "rgba(78, 211, 173, 0.38)";
-  context.lineWidth = 1.5;
-  context.shadowColor = "#48e5c2";
-  context.shadowBlur = 6;
-  context.stroke();
-  context.shadowBlur = 0;
-
-  traceRoute();
-  context.strokeStyle = "rgba(177, 255, 224, 0.78)";
-  context.lineWidth = 2;
-  context.setLineDash([2, 16]);
-  context.lineDashOffset = -time * 30;
-  context.stroke();
-  context.setLineDash([]);
-  context.lineDashOffset = 0;
 
   layout.points.slice(1).forEach((point, index) => {
     const start = layout.points[index];
@@ -700,16 +726,308 @@ function drawRelayJunction(x, y, radius, time) {
   context.fill();
 }
 
+class ConveyorBelt {
+  constructor(layout) {
+    this.layout = layout;
+  }
+
+  draw(time) {
+    drawRelayConveyor(this.layout, time);
+  }
+}
+
+class PlasmaConduit {
+  constructor(layout) {
+    this.layout = layout;
+  }
+
+  draw(time) {
+    const traceRoute = () => {
+      context.beginPath();
+      context.moveTo(this.layout.points[0].x, this.layout.points[0].y);
+      for (let index = 1; index < this.layout.points.length; index += 1) {
+        context.lineTo(this.layout.points[index].x, this.layout.points[index].y);
+      }
+    };
+
+    context.lineCap = "round";
+    context.lineJoin = "round";
+    traceRoute();
+    context.strokeStyle = "rgba(60, 223, 178, 0.42)";
+    context.lineWidth = 2;
+    context.shadowColor = "#48e5c2";
+    context.shadowBlur = 8;
+    context.stroke();
+    context.shadowBlur = 0;
+
+    traceRoute();
+    context.strokeStyle = "rgba(183, 255, 228, 0.7)";
+    context.lineWidth = 1;
+    context.setLineDash([2, 16]);
+    context.lineDashOffset = -time * 30;
+    context.stroke();
+    context.setLineDash([]);
+    context.lineDashOffset = 0;
+
+    for (let spark = 0; spark < 6; spark += 1) {
+      const distance = (time * 72 + (this.layout.pathLength / 6) * spark) % this.layout.pathLength;
+      const position = getRoutePosition(distance, this.layout);
+      context.fillStyle = "#d3fff1";
+      context.shadowColor = "#57ffd2";
+      context.shadowBlur = 11;
+      context.beginPath();
+      context.arc(position.x, position.y, 2, 0, Math.PI * 2);
+      context.fill();
+    }
+    context.shadowBlur = 0;
+  }
+}
+
+class ElectricalPanel {
+  constructor(id, x, y, width, height) {
+    this.id = id;
+    this.x = x;
+    this.y = y;
+    this.width = width;
+    this.height = height;
+  }
+
+  draw(time) {
+    drawPanel(this.x, this.y, this.width, this.height, time, this.id);
+  }
+}
+
+class RheostatAssembly {
+  constructor(id, x, y, requiredResistance) {
+    this.id = id;
+    this.x = x;
+    this.y = y;
+    this.requiredResistance = requiredResistance;
+    this.resistance = 1;
+    this.interactionRadius = 58;
+  }
+
+  adjust() {
+    this.resistance = (this.resistance % 5) + 1;
+  }
+
+  draw(time, nearby) {
+    const calibrated = this.resistance === this.requiredResistance;
+    const left = this.x - 26;
+    const top = this.y - 17;
+    const caseColor = calibrated ? "#386657" : "#6f5735";
+    context.fillStyle = "rgba(0, 0, 0, 0.45)";
+    context.fillRect(left + 2, top + 3, 52, 35);
+    context.fillStyle = "#394548";
+    context.fillRect(left, top, 52, 35);
+    context.strokeStyle = nearby ? "#83f2ce" : "#899794";
+    context.lineWidth = 1;
+    context.strokeRect(left + 0.5, top + 0.5, 51, 34);
+    context.fillStyle = caseColor;
+    context.fillRect(left + 2, top + 2, 48, 4);
+    context.fillStyle = calibrated ? "#79e9bf" : "#e1b366";
+    context.font = "6px monospace";
+    context.textAlign = "left";
+    context.fillText(this.id, left + 4, top + 12);
+
+    for (let turn = 0; turn < 3; turn += 1) {
+      context.strokeStyle = turn === 2 ? "#f2d08a" : "#c58442";
+      context.lineWidth = 1.5;
+      context.beginPath();
+      context.ellipse(this.x - 14, this.y + 3, 2 + turn * 1.2, 6, 0, 0, Math.PI * 2);
+      context.stroke();
+    }
+    context.strokeStyle = "#f0c777";
+    context.lineWidth = 1;
+    context.beginPath();
+    context.arc(this.x - 14, this.y + 3, 2, 0, Math.PI * 2);
+    context.stroke();
+    context.fillStyle = "#161f22";
+    context.beginPath();
+    context.arc(this.x + 11, this.y + 2, 8, 0, Math.PI * 2);
+    context.fill();
+
+    const angle = (this.resistance / 5) * Math.PI * 1.5 - Math.PI * 0.75;
+    context.beginPath();
+    context.arc(this.x + 11, this.y + 2, 8, Math.PI * 0.75, Math.PI * 2.25);
+    context.strokeStyle = "#9babad";
+    context.lineWidth = 1;
+    context.stroke();
+    context.beginPath();
+    context.moveTo(this.x + 11, this.y + 2);
+    context.lineTo(this.x + 11 + Math.cos(angle) * 6, this.y + 2 + Math.sin(angle) * 6);
+    context.strokeStyle = "#ffe0a3";
+    context.lineWidth = 2;
+    context.stroke();
+
+    for (let step = 1; step <= 5; step += 1) {
+      context.fillStyle = step <= this.resistance ? "#f2bd70" : "#596466";
+      context.fillRect(left + 4 + (step - 1) * 5, top + 28, 3, 3);
+    }
+
+    context.fillStyle = calibrated ? "#91f0ca" : "#d6b47a";
+    context.font = "5px monospace";
+    context.textAlign = "center";
+    context.fillText(calibrated ? "SET" : `${this.resistance}/5`, this.x + 11, top + 16);
+    if (nearby) {
+      context.fillStyle = `rgba(119, 248, 207, ${0.7 + Math.sin(time * 6) * 0.2})`;
+      context.font = "6px monospace";
+      context.fillText("E / TUNE", this.x, top - 5);
+    }
+    context.textAlign = "left";
+  }
+}
+
+class HazardZone {
+  constructor(id, x, y, width, height, rheostatId, requiredResistance) {
+    this.id = id;
+    this.x = x;
+    this.y = y;
+    this.width = width;
+    this.height = height;
+    this.rheostatId = rheostatId;
+    this.requiredResistance = requiredResistance;
+  }
+
+  isCalibrated(components) {
+    const rheostat = components.find((component) => component.id === this.rheostatId);
+    return rheostat instanceof RheostatAssembly && rheostat.resistance === this.requiredResistance;
+  }
+
+  isActive(time, components) {
+    return !this.isCalibrated(components) && time % 4.8 < 3.4;
+  }
+
+  contains(target, time, components) {
+    if (!this.isActive(time, components)) {
+      return false;
+    }
+    const nearestX = Math.max(Math.abs(target.x - this.x) - this.width / 2, 0);
+    const nearestY = Math.max(Math.abs(target.y - this.y) - this.height / 2, 0);
+    return Math.hypot(nearestX, nearestY) < 10;
+  }
+
+  draw(time, components) {
+    const calibrated = this.isCalibrated(components);
+    const active = this.isActive(time, components);
+    const left = this.x - this.width / 2;
+    const top = this.y - this.height / 2;
+    context.fillStyle = calibrated ? "rgba(25, 102, 78, 0.72)" : "rgba(87, 51, 28, 0.78)";
+    context.fillRect(left, top, this.width, this.height);
+    context.save();
+    context.beginPath();
+    context.rect(left, top, this.width, this.height);
+    context.clip();
+    for (let stripeX = left - this.height; stripeX < left + this.width + this.height; stripeX += 12) {
+      context.beginPath();
+      context.moveTo(stripeX, top + this.height);
+      context.lineTo(stripeX + this.height, top);
+      context.strokeStyle = calibrated
+        ? "rgba(89, 218, 162, 0.5)"
+        : active ? "rgba(244, 171, 75, 0.78)" : "rgba(167, 123, 65, 0.36)";
+      context.lineWidth = 4;
+      context.stroke();
+    }
+    context.restore();
+
+    context.strokeStyle = calibrated ? "#76e9b2" : active ? "#ffc46a" : "#91734e";
+    context.lineWidth = active ? 1.5 : 1;
+    context.strokeRect(left + 0.5, top + 0.5, this.width - 1, this.height - 1);
+    context.fillStyle = calibrated ? "#c1ffe1" : active ? "#fff0ce" : "#c1a16c";
+    context.font = "6px monospace";
+    context.textAlign = "center";
+    context.fillText(`${this.id} ${calibrated ? "SAFE" : active ? "LIVE" : "IDLE"}`, this.x, this.y + 2);
+    context.textAlign = "left";
+  }
+}
+
+function ensureComponents(layout) {
+  const key = [width, height, layout.room.top.toFixed(1)].join(":");
+  if (key === componentLayoutKey) {
+    return;
+  }
+
+  const resistances = new Map(
+    components
+      .filter((component) => component instanceof RheostatAssembly)
+      .map((component) => [component.id, component.resistance]),
+  );
+  const span = layout.routeRight - layout.routeLeft;
+  const gap = layout.rows[1] - layout.rows[0];
+  const zoneWidth = Math.min(64, Math.max(44, span * 0.16));
+  const zoneHeight = Math.min(26, Math.max(18, gap * 0.3));
+  const firstGapY = (layout.rows[0] + layout.rows[1]) / 2;
+  const secondGapY = (layout.rows[1] + layout.rows[2]) / 2;
+  const panelHeight = Math.min(76, layout.room.bottom - layout.room.top - 24);
+  const panelY = (layout.rows[0] + layout.rows[1]) / 2 - panelHeight / 2;
+  const rheostatOne = new RheostatAssembly("R-01", layout.routeLeft + span * 0.27, firstGapY, 3);
+  const rheostatTwo = new RheostatAssembly("R-02", layout.routeLeft + span * 0.73, secondGapY, 4);
+  rheostatOne.resistance = resistances.get(rheostatOne.id) || rheostatOne.resistance;
+  rheostatTwo.resistance = resistances.get(rheostatTwo.id) || rheostatTwo.resistance;
+
+  components = [
+    new ConveyorBelt(layout),
+    new PlasmaConduit(layout),
+    new ElectricalPanel("PANEL A", layout.room.left + 4, panelY, layout.sidePlatformWidth, panelHeight),
+    new ElectricalPanel(
+      "PANEL B",
+      layout.room.right - layout.sidePlatformWidth - 4,
+      panelY,
+      layout.sidePlatformWidth,
+      panelHeight,
+    ),
+    rheostatOne,
+    new HazardZone(
+      "HZ-01",
+      layout.routeLeft + span * 0.74,
+      firstGapY,
+      zoneWidth,
+      zoneHeight,
+      rheostatOne.id,
+      rheostatOne.requiredResistance,
+    ),
+    rheostatTwo,
+    new HazardZone(
+      "HZ-02",
+      layout.routeLeft + span * 0.26,
+      secondGapY,
+      zoneWidth,
+      zoneHeight,
+      rheostatTwo.id,
+      rheostatTwo.requiredResistance,
+    ),
+  ];
+  componentLayoutKey = key;
+}
+
+function drawComponents(time) {
+  components.forEach((component) => {
+    if (component instanceof ConveyorBelt) {
+      component.draw(time);
+    } else if (component instanceof PlasmaConduit) {
+      component.draw(time);
+    } else if (component instanceof ElectricalPanel) {
+      component.draw(time);
+    } else if (component instanceof RheostatAssembly) {
+      const nearby = Math.hypot(player.x - component.x, player.y - component.y) < component.interactionRadius;
+      component.draw(time, nearby);
+    } else if (component instanceof HazardZone) {
+      component.draw(time, components);
+    }
+  });
+}
+
 function render(timestamp) {
   const time = timestamp / 1000;
   const deltaTime = lastFrameTime === 0 ? 0 : Math.min((timestamp - lastFrameTime) / 1000, 0.05);
   lastFrameTime = timestamp;
   const layout = getMapLayout();
+  ensureComponents(layout);
   updateRun(deltaTime, layout);
   context.clearRect(0, 0, width, height);
 
   drawMapFloor(layout, time);
-  drawRelayConveyor(layout, time);
+  drawComponents(runActive || gameOver ? elapsedTime : time);
 
   if (runActive || gameOver) {
     drawRun(time);
