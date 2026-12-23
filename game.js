@@ -12,19 +12,24 @@ const activeScreen = document.querySelector("#active-screen");
 const menuTitle = document.querySelector("#menu-title");
 const startButton = document.querySelector("#start-button");
 const backButton = document.querySelector("#back-button");
+const retryButton = document.querySelector("#retry-button");
 const gameTitle = document.querySelector("#game-title");
-const gameDescription = document.querySelector("#game-description");
+const livesValue = document.querySelector("#lives-value");
+const scoreValue = document.querySelector("#score-value");
+const runStatus = document.querySelector("#run-status");
 const footerMessage = document.querySelector("#footer-message");
 const footerStatus = document.querySelector("#footer-status");
 const levelCards = document.querySelectorAll("[data-level]");
 const levels = {
   "1": {
     title: "Level 1 — First Current",
-    description: "Learn the flow. Balance a steady grid as the first power surges roll in.",
+    spawnInterval: 1.25,
+    hazardSpeed: 82,
   },
   "2": {
     title: "Level 2 — Overload",
-    description: "Face a volatile network where cascading surges leave no room for error.",
+    spawnInterval: 0.82,
+    hazardSpeed: 122,
   },
 };
 let selectedLevel = "1";
@@ -35,8 +40,11 @@ if (
   !menuTitle ||
   !startButton ||
   !backButton ||
+  !retryButton ||
   !gameTitle ||
-  !gameDescription ||
+  !livesValue ||
+  !scoreValue ||
+  !runStatus ||
   !footerMessage ||
   !footerStatus ||
   levelCards.length === 0
@@ -47,6 +55,33 @@ if (
 let width = 0;
 let height = 0;
 let pixelRatio = 1;
+let player = { x: 0, y: 0 };
+let projectiles = [];
+let hazards = [];
+let pressedKeys = new Set();
+let runActive = false;
+let gameOver = false;
+let currentLevel = levels["1"];
+let lives = 3;
+let score = 0;
+let kills = 0;
+let elapsedTime = 0;
+let spawnTimer = 0;
+let fireTimer = 0;
+let invulnerabilityTimer = 0;
+let lastFrameTime = 0;
+
+const movementKeys = new Set([
+  "ArrowUp",
+  "ArrowDown",
+  "ArrowLeft",
+  "ArrowRight",
+  "KeyW",
+  "KeyA",
+  "KeyS",
+  "KeyD",
+  "Space",
+]);
 
 levelCards.forEach((card) => {
   card.addEventListener("click", () => {
@@ -65,23 +100,264 @@ levelCards.forEach((card) => {
 });
 
 startButton.addEventListener("click", () => {
-  const level = levels[selectedLevel];
+  currentLevel = levels[selectedLevel];
   menuScreen.hidden = true;
   activeScreen.hidden = false;
-  gameTitle.textContent = level.title;
-  gameDescription.textContent = level.description;
-  footerMessage.textContent = `${level.title} is ready. Hold the line.`;
+  gameTitle.textContent = currentLevel.title;
+  footerMessage.textContent = `${currentLevel.title} — defend the reactor.`;
   footerStatus.textContent = "RUN ACTIVE";
+  resetRun();
   gameTitle.focus();
 });
 
 backButton.addEventListener("click", () => {
+  runActive = false;
+  pressedKeys.clear();
   activeScreen.hidden = true;
   menuScreen.hidden = false;
   footerMessage.textContent = "Hold the line. Survive the surge.";
   footerStatus.textContent = "SELECT LEVEL";
   menuTitle.focus();
 });
+
+retryButton.addEventListener("click", () => {
+  resetRun();
+  gameTitle.focus();
+});
+
+window.addEventListener("keydown", (event) => {
+  if (runActive && movementKeys.has(event.code)) {
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest("button, input, select, textarea, [contenteditable='true']")
+    ) {
+      return;
+    }
+
+    event.preventDefault();
+    pressedKeys.add(event.code);
+  }
+});
+
+window.addEventListener("keyup", (event) => {
+  pressedKeys.delete(event.code);
+});
+
+window.addEventListener("blur", () => {
+  pressedKeys.clear();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    pressedKeys.clear();
+    lastFrameTime = 0;
+  }
+});
+
+function resetRun() {
+  lives = 3;
+  score = 0;
+  kills = 0;
+  elapsedTime = 0;
+  spawnTimer = 0.65;
+  fireTimer = 0;
+  invulnerabilityTimer = 0;
+  projectiles = [];
+  hazards = [];
+  pressedKeys.clear();
+  player = { x: width / 2, y: height - 54 };
+  gameOver = false;
+  runActive = true;
+  lastFrameTime = 0;
+  retryButton.hidden = true;
+  livesValue.textContent = `${lives} / 3`;
+  scoreValue.textContent = String(score).padStart(5, "0");
+  runStatus.textContent = "Protect the reactor. Stay sharp.";
+  footerStatus.textContent = "RUN ACTIVE";
+}
+
+function takeDamage(message) {
+  if (invulnerabilityTimer > 0 || !runActive) {
+    return;
+  }
+
+  lives -= 1;
+  invulnerabilityTimer = 1.1;
+  livesValue.textContent = `${lives} / 3`;
+
+  if (lives === 0) {
+    runActive = false;
+    gameOver = true;
+    pressedKeys.clear();
+    runStatus.textContent = `Circuit breached — final score ${score}.`;
+    retryButton.hidden = false;
+    footerStatus.textContent = "CIRCUIT BREACHED";
+    return;
+  }
+
+  runStatus.textContent = `${message} ${lives} ${lives === 1 ? "life" : "lives"} remaining.`;
+}
+
+function updateRun(deltaTime) {
+  if (!runActive) {
+    return;
+  }
+
+  elapsedTime += deltaTime;
+  score = Math.floor(elapsedTime) * 10 + kills * 25;
+  scoreValue.textContent = String(score).padStart(5, "0");
+  invulnerabilityTimer = Math.max(0, invulnerabilityTimer - deltaTime);
+
+  let moveX = 0;
+  let moveY = 0;
+  if (pressedKeys.has("ArrowLeft") || pressedKeys.has("KeyA")) moveX -= 1;
+  if (pressedKeys.has("ArrowRight") || pressedKeys.has("KeyD")) moveX += 1;
+  if (pressedKeys.has("ArrowUp") || pressedKeys.has("KeyW")) moveY -= 1;
+  if (pressedKeys.has("ArrowDown") || pressedKeys.has("KeyS")) moveY += 1;
+
+  if (moveX !== 0 || moveY !== 0) {
+    const magnitude = Math.hypot(moveX, moveY);
+    player.x += (moveX / magnitude) * 245 * deltaTime;
+    player.y += (moveY / magnitude) * 245 * deltaTime;
+  }
+  player.x = Math.max(24, Math.min(width - 24, player.x));
+  player.y = Math.max(48, Math.min(height - 28, player.y));
+
+  fireTimer -= deltaTime;
+  if (pressedKeys.has("Space") && fireTimer <= 0) {
+    projectiles.push({ x: player.x, y: player.y - 13, radius: 3, speed: 410 });
+    fireTimer = 0.22;
+  }
+
+  projectiles = projectiles.filter((projectile) => {
+    projectile.y -= projectile.speed * deltaTime;
+    return projectile.y + projectile.radius > 20;
+  });
+
+  spawnTimer -= deltaTime;
+  if (spawnTimer <= 0) {
+    const difficultyRamp = Math.min(0.35, elapsedTime * 0.003);
+    const radius = 8 + Math.random() * 4 + (selectedLevel === "2" ? 2 : 0);
+    hazards.push({
+      x: 28 + radius + Math.random() * Math.max(1, width - 56 - radius * 2),
+      y: 34,
+      radius,
+      speed: currentLevel.hazardSpeed + Math.min(50, elapsedTime * 1.5),
+      phase: Math.random() * Math.PI * 2,
+    });
+    spawnTimer = currentLevel.spawnInterval * (1 - difficultyRamp);
+  }
+
+  for (const hazard of hazards) {
+    hazard.y += hazard.speed * deltaTime;
+    hazard.x += Math.sin(elapsedTime * 1.7 + hazard.phase) * 13 * deltaTime;
+  }
+
+  for (let hazardIndex = hazards.length - 1; hazardIndex >= 0; hazardIndex -= 1) {
+    const hazard = hazards[hazardIndex];
+    const projectileIndex = projectiles.findIndex((projectile) => (
+      Math.hypot(projectile.x - hazard.x, projectile.y - hazard.y) < projectile.radius + hazard.radius
+    ));
+
+    if (projectileIndex !== -1) {
+      hazards.splice(hazardIndex, 1);
+      projectiles.splice(projectileIndex, 1);
+      kills += 1;
+      score = Math.floor(elapsedTime) * 10 + kills * 25;
+      scoreValue.textContent = String(score).padStart(5, "0");
+      continue;
+    }
+
+    if (Math.hypot(player.x - hazard.x, player.y - hazard.y) < hazard.radius + 10) {
+      hazards.splice(hazardIndex, 1);
+      takeDamage("Surge impact.");
+      continue;
+    }
+
+    if (hazard.y - hazard.radius > height) {
+      hazards.splice(hazardIndex, 1);
+      takeDamage("A surge got through.");
+    }
+  }
+}
+
+function drawHazard(hazard, time) {
+  const flicker = 0.78 + Math.sin(time * 9 + hazard.phase) * 0.18;
+  const glow = context.createRadialGradient(hazard.x, hazard.y, 1, hazard.x, hazard.y, hazard.radius * 2.5);
+  glow.addColorStop(0, `rgba(255, 218, 156, ${flicker})`);
+  glow.addColorStop(0.35, "rgba(255, 144, 89, 0.7)");
+  glow.addColorStop(1, "rgba(255, 93, 62, 0)");
+  context.fillStyle = glow;
+  context.beginPath();
+  context.arc(hazard.x, hazard.y, hazard.radius * 2.5, 0, Math.PI * 2);
+  context.fill();
+
+  context.fillStyle = selectedLevel === "2" ? "#ff835f" : "#ffbf73";
+  context.strokeStyle = "#fff0d0";
+  context.lineWidth = 1;
+  context.beginPath();
+  context.arc(hazard.x, hazard.y, hazard.radius * flicker, 0, Math.PI * 2);
+  context.fill();
+  context.stroke();
+}
+
+function drawPlayer(time) {
+  if (invulnerabilityTimer > 0 && Math.floor(time * 16) % 2 === 0) {
+    return;
+  }
+
+  const enginePulse = 4 + Math.sin(time * 20) * 1.5;
+  context.fillStyle = "#53e8c2";
+  context.shadowColor = "#56ffd4";
+  context.shadowBlur = 14;
+  context.beginPath();
+  context.moveTo(player.x - 4, player.y + 9);
+  context.lineTo(player.x, player.y + 9 + enginePulse);
+  context.lineTo(player.x + 4, player.y + 9);
+  context.closePath();
+  context.fill();
+
+  context.beginPath();
+  context.moveTo(player.x, player.y - 12);
+  context.lineTo(player.x + 10, player.y + 8);
+  context.lineTo(player.x, player.y + 4);
+  context.lineTo(player.x - 10, player.y + 8);
+  context.closePath();
+  context.fillStyle = "#a0ffe3";
+  context.fill();
+  context.shadowBlur = 0;
+  context.strokeStyle = "#e2fff6";
+  context.lineWidth = 1;
+  context.stroke();
+}
+
+function drawRun(time) {
+  projectiles.forEach((projectile) => {
+    context.fillStyle = "#cafff0";
+    context.shadowColor = "#58ffd5";
+    context.shadowBlur = 12;
+    context.fillRect(projectile.x - 1.5, projectile.y - 7, 3, 14);
+    context.shadowBlur = 0;
+  });
+
+  hazards.forEach((hazard) => drawHazard(hazard, time));
+  drawPlayer(time);
+
+  if (gameOver) {
+    const gradient = context.createLinearGradient(0, height * 0.38, 0, height * 0.62);
+    gradient.addColorStop(0, "rgba(6, 13, 17, 0)");
+    gradient.addColorStop(0.35, "rgba(6, 13, 17, 0.9)");
+    gradient.addColorStop(0.65, "rgba(6, 13, 17, 0.9)");
+    gradient.addColorStop(1, "rgba(6, 13, 17, 0)");
+    context.fillStyle = gradient;
+    context.fillRect(0, height * 0.35, width, height * 0.3);
+    context.fillStyle = "#ff9278";
+    context.font = "600 18px monospace";
+    context.textAlign = "center";
+    context.fillText("CIRCUIT BREACHED", width / 2, height / 2 + 6);
+    context.textAlign = "left";
+  }
+}
 
 function resizeCanvas() {
   const bounds = canvas.getBoundingClientRect();
@@ -91,6 +367,8 @@ function resizeCanvas() {
   canvas.width = Math.round(width * pixelRatio);
   canvas.height = Math.round(height * pixelRatio);
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  player.x = Math.max(24, Math.min(width - 24, player.x));
+  player.y = Math.max(48, Math.min(height - 28, player.y));
 }
 
 function drawBeam(x, y, beamWidth, beamHeight) {
@@ -299,6 +577,9 @@ function drawReactor(centerX, centerY, radius, time) {
 
 function render(timestamp) {
   const time = timestamp / 1000;
+  const deltaTime = lastFrameTime === 0 ? 0 : Math.min((timestamp - lastFrameTime) / 1000, 0.05);
+  lastFrameTime = timestamp;
+  updateRun(deltaTime);
   context.clearRect(0, 0, width, height);
 
   const background = context.createLinearGradient(0, 0, width, height);
@@ -382,6 +663,10 @@ function render(timestamp) {
   context.stroke();
 
   drawReactor(centerX, centerY, reactorRadius, time);
+
+  if (runActive || gameOver) {
+    drawRun(time);
+  }
 
   requestAnimationFrame(render);
 }
